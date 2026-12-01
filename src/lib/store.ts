@@ -415,6 +415,7 @@ export function useCanteenStore() {
     appliedVoucher?: FestivalVoucher | null;
     voucherDiscount: number;
     totalAmount: number;
+    paymentRef?: string;
     paymentMethod: PaymentMethod;
   }): { success: boolean; error?: string; order?: Order } => {
     const current = state;
@@ -445,6 +446,7 @@ export function useCanteenStore() {
       voucherDiscount: params.voucherDiscount,
       totalAmount: params.totalAmount,
       paymentMethod: params.totalAmount === 0 ? 'FREE_VOUCHER' : params.paymentMethod,
+      paymentRef: params.paymentRef?.trim() || '',
       status: initialStatus,
       createdAt: Date.now(),
       updatedAt: Date.now(),

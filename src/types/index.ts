@@ -74,6 +74,7 @@ export interface Order {
   voucherDiscount: number;
   totalAmount: number;
   paymentMethod: PaymentMethod;
+  paymentRef?: string;
   status: OrderStatus;
   createdAt: number;
   updatedAt: number;

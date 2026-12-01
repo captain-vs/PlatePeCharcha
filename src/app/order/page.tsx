@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -9,26 +9,65 @@ import {
   AlertCircle,
   Plus,
   Minus,
-  Sparkles,
   Ticket,
   CreditCard,
   Banknote,
   Wallet,
   Star,
-  Flame,
   Tag,
   X,
-  UserCheck,
   UtensilsCrossed,
-  Eye,
   Ban,
+  Search,
+  ChevronDown,
+  SlidersHorizontal,
+  ArrowRight,
+  Sparkles,
 } from 'lucide-react';
 import { useCanteenStore } from '@/lib/store';
 import { useAuth } from '@/lib/auth';
 import { MenuItem, OrderItem, PaymentMethod } from '@/types';
 import { formatINR, cn } from '@/lib/utils';
 
-const CATEGORIES = ['All', 'Snacks', 'South Indian', 'Meals', 'Beverages'] as const;
+const CATEGORY_RAIL = [
+  {
+    id: 'All',
+    label: 'All Menu',
+    image:
+      'https://images.unsplash.com/photo-1565557623262-b51c2513a641?auto=format&fit=crop&w=300&q=80',
+  },
+  {
+    id: 'Snacks',
+    label: 'Mumbai Snacks',
+    image:
+      'https://images.unsplash.com/photo-1606491956689-2ea866880c84?auto=format&fit=crop&w=300&q=80',
+  },
+  {
+    id: 'South Indian',
+    label: 'South Indian',
+    image:
+      'https://images.unsplash.com/photo-1668236543090-82eba5ee5976?auto=format&fit=crop&w=300&q=80',
+  },
+  {
+    id: 'Meals',
+    label: 'Hearty Meals',
+    image:
+      'https://images.unsplash.com/photo-1585937421612-70a008356fbe?auto=format&fit=crop&w=300&q=80',
+  },
+  {
+    id: 'Beverages',
+    label: 'Chai & Coffee',
+    image:
+      'https://images.unsplash.com/photo-1561336313-0bd5e0b27ec8?auto=format&fit=crop&w=300&q=80',
+  },
+] as const;
+
+// Extracts extra surcharge from modifiers like "Cheese Slice (+₹15)" or "Double Paneer (+25)"
+function getModifierExtraPrice(modifier?: string): number {
+  if (!modifier || modifier === 'Standard') return 0;
+  const match = modifier.match(/\+\s*(?:₹|rs\.?|inr)?\s*(\d+)/i);
+  return match ? Number(match[1]) : 0;
+}
 
 export default function CustomerOrderPage() {
   const router = useRouter();
@@ -43,36 +82,77 @@ export default function CustomerOrderPage() {
   const { user } = useAuth();
 
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const [dietFilter, setDietFilter] = useState<'ALL' | 'VEG' | 'NON_VEG'>('ALL');
+  const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedSlotId, setSelectedSlotId] = useState<string>('slot-now');
+  const [slotDrawerOpen, setSlotDrawerOpen] = useState<boolean>(false);
+
   const [cart, setCart] = useState<OrderItem[]>([]);
   const [selectedModifiers, setSelectedModifiers] = useState<Record<string, string>>({});
   const [selectedVoucherId, setSelectedVoucherId] = useState<string>('');
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('ONLINE_UPI');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('CASH_ON_PICKUP');
+  const [paymentRef, setPaymentRef] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState<boolean>(false);
 
+  // Product Detail & Customisation Modal
   const [activeProduct, setActiveProduct] = useState<MenuItem | null>(null);
   const [activeImageIdx, setActiveImageIdx] = useState<number>(0);
 
+  // Ensure a valid, open slot is always selected even if admin edits/deletes slots
+  useEffect(() => {
+    if (!hydrated || slots.length === 0) return;
+    const found = slots.find((s) => s.id === selectedSlotId);
+    if (!found || found.currentCapacity >= found.maxLimit) {
+      const firstOpen = slots.find((s) => s.currentCapacity < s.maxLimit);
+      if (firstOpen) {
+        setSelectedSlotId(firstOpen.id);
+      }
+    }
+  }, [hydrated, slots, selectedSlotId]);
+
   if (!hydrated) {
-    return <div className="p-8 text-center text-slate-500">Loading menu & live slot capacities...</div>;
+    return (
+      <div className="p-12 text-center text-sm font-semibold text-slate-500">
+        Loading canteen menu & live 15-minute slot capacities...
+      </div>
+    );
   }
 
   const customerId = user?.id || 'usr-cust-1';
-  const customerName = user?.name || 'Vishnu Suthar';
+  const customerName = user?.name || 'Student';
   const rollNumber = user?.rollNumber || 'MCA-06';
 
-  const filteredMenu = menu.filter(
-    (item) => selectedCategory === 'All' || item.category === selectedCategory
-  );
+  const currentSlot = slots.find((s) => s.id === selectedSlotId) || slots[0];
 
-  // Issue 1 & Issue 2 Fix: Block out-of-stock items AND use pure immutable .map() so quantities step 1 -> 2 -> 3 -> 4
+  const filteredMenu = menu.filter((item) => {
+    const matchesCat = selectedCategory === 'All' || item.category === selectedCategory;
+    const matchesDiet =
+      dietFilter === 'ALL' ||
+      (dietFilter === 'VEG' && item.isVeg) ||
+      (dietFilter === 'NON_VEG' && !item.isVeg);
+    const matchesSearch =
+      !searchQuery.trim() ||
+      item.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      item.description.toLowerCase().includes(searchQuery.toLowerCase());
+    return matchesCat && matchesDiet && matchesSearch;
+  });
+
+  const getItemCartCount = (menuItemId: string) =>
+    cart
+      .filter((c) => c.menuItemId === menuItemId)
+      .reduce((sum, c) => sum + c.quantity, 0);
+
   const addToCart = (item: MenuItem, customMod?: string) => {
     if (!item.available) {
-      setErrorMsg(`${item.name} is currently out of stock and cannot be added.`);
+      setErrorMsg(`${item.name} is currently out of stock.`);
       return;
     }
 
     const chosenMod = customMod || selectedModifiers[item.id] || 'Standard';
+    const extraCharge = getModifierExtraPrice(chosenMod);
+    const finalUnitPrice = item.price + extraCharge;
+
     setCart((prev) => {
       const existingIndex = prev.findIndex(
         (c) => c.menuItemId === item.id && c.customization === chosenMod
@@ -89,7 +169,7 @@ export default function CustomerOrderPage() {
         {
           menuItemId: item.id,
           name: item.name,
-          price: item.price,
+          price: finalUnitPrice,
           quantity: 1,
           customization: chosenMod,
         },
@@ -98,7 +178,35 @@ export default function CustomerOrderPage() {
     setErrorMsg(null);
   };
 
-  // Issue 2 Fix: Pure immutable quantity update so +1 / -1 never jumps by 2 in React 19 StrictMode
+  const adjustMenuItemDirect = (item: MenuItem, delta: number) => {
+    const chosenMod = selectedModifiers[item.id] || 'Standard';
+    const finalUnitPrice = item.price + getModifierExtraPrice(chosenMod);
+
+    setCart((prev) => {
+      const targetIdx = prev.findIndex((c) => c.menuItemId === item.id);
+      if (targetIdx === -1) {
+        if (delta > 0 && item.available) {
+          return [
+            ...prev,
+            {
+              menuItemId: item.id,
+              name: item.name,
+              price: finalUnitPrice,
+              quantity: 1,
+              customization: chosenMod,
+            },
+          ];
+        }
+        return prev;
+      }
+      return prev
+        .map((c, idx) =>
+          idx === targetIdx ? { ...c, quantity: c.quantity + delta } : c
+        )
+        .filter((c) => c.quantity > 0);
+    });
+  };
+
   const updateCartQty = (index: number, delta: number) => {
     setCart((prev) =>
       prev
@@ -115,16 +223,16 @@ export default function CustomerOrderPage() {
   const subtotal = cart.reduce((sum, i) => sum + i.price * i.quantity, 0);
 
   let bundleDiscountPercent = 0;
-  let bundleLabel = 'Add 2+ items for Combo Discount';
+  let bundleLabel = 'Add 2+ units for Combo Saver';
   if (totalQuantity === 2) {
     bundleDiscountPercent = 5;
-    bundleLabel = '2-Item Combo Saver (5% OFF)';
+    bundleLabel = '2-Unit Combo Saver (5% OFF)';
   } else if (totalQuantity >= 3 && totalQuantity <= 4) {
     bundleDiscountPercent = 10;
-    bundleLabel = '3+ Items Super Saver (10% OFF)';
+    bundleLabel = '3+ Units Super Saver (10% OFF)';
   } else if (totalQuantity >= 5) {
     bundleDiscountPercent = 15;
-    bundleLabel = '5+ Items Mega Feast (15% OFF)';
+    bundleLabel = '5+ Units Mega Feast (15% OFF)';
   }
 
   const bundleDiscount = Math.round((subtotal * bundleDiscountPercent) / 100);
@@ -142,16 +250,28 @@ export default function CustomerOrderPage() {
   const leftoverVoucherAfterOrder = Math.max(0, voucherAvailableBalance - voucherDiscount);
   const finalPayable = Math.max(0, priceAfterBundle - voucherDiscount);
 
-  const handleCheckout = () => {
+  const handleCheckout = async () => {
     if (cart.length === 0) {
-      setErrorMsg('Please add at least one food item to your tray.');
+      setErrorMsg('Your cart is empty. Add at least one dish to pre-order.');
       return;
     }
-    const res = placeOrder({
+    if (
+      finalPayable > 0 &&
+      (paymentMethod === 'ONLINE_UPI' || paymentMethod === 'CAMPUS_CARD') &&
+      paymentRef.trim().length < 4
+    ) {
+      setErrorMsg(
+        'Please enter the last 4 digits of your UPI UTR / Campus Card reference ID.'
+      );
+      return;
+    }
+
+    setSubmitting(true);
+    const res = await placeOrder({
       customerId,
       customerName,
       rollNumber,
-      slotId: selectedSlotId,
+      slotId: currentSlot?.id || selectedSlotId,
       items: cart,
       subtotal,
       bundleDiscount,
@@ -159,7 +279,10 @@ export default function CustomerOrderPage() {
       voucherDiscount,
       totalAmount: finalPayable,
       paymentMethod: finalPayable === 0 ? 'FREE_VOUCHER' : paymentMethod,
+      paymentRef: finalPayable === 0 ? 'VOUCHER-COVERED' : paymentRef.trim(),
     });
+    setSubmitting(false);
+
     if (!res.success || !res.order) {
       setErrorMsg(res.error || 'Could not confirm order.');
       return;
@@ -167,150 +290,268 @@ export default function CustomerOrderPage() {
     router.push(`/order/status/${res.order.id}`);
   };
 
+  // Dynamic price calculation for the open product modal
+  const activeModalModifier = activeProduct
+    ? selectedModifiers[activeProduct.id] || 'Standard'
+    : 'Standard';
+  const activeModalExtra = getModifierExtraPrice(activeModalModifier);
+  const activeModalTotalPrice = activeProduct
+    ? activeProduct.price + activeModalExtra
+    : 0;
+
   return (
-    <div className="mx-auto max-w-7xl px-4 py-6">
-      <div className="grid grid-cols-1 gap-8 lg:grid-cols-3">
-        {/* Left 2 Columns: Time Slot Selection + Digital Menu */}
-        <div className="space-y-6 lg:col-span-2">
-          {/* Step 1: 15-Minute Pickup Slot Selector */}
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-            <div className="flex items-center justify-between">
-              <h2 className="flex items-center gap-2 text-lg font-bold text-slate-900">
-                <Clock className="h-5 w-5 text-orange-600" />
-                <span>Step 1: Select 15-Minute Pickup Time Slot</span>
-              </h2>
-              <span className="text-xs font-medium text-slate-500">Live Capacity Throttling</span>
+    <div className="min-h-screen bg-[#FAF9F6] text-slate-900">
+      {/* Top Utility Bar: Pickup Slot Selector + Search + Offers */}
+      <div className="border-b border-slate-200/90 bg-white shadow-xs">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3">
+          {/* Left: Mode Pill + Interactive 15-Min Pickup Slot Selector */}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center gap-2 rounded-xl bg-orange-600 px-3.5 py-2 text-xs font-black uppercase tracking-wide text-white shadow-xs">
+              <UtensilsCrossed className="h-4 w-4" />
+              <span>Counter Pickup</span>
             </div>
 
-            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {slots.map((slot) => {
-                const isFull = slot.currentCapacity >= slot.maxLimit;
-                const isSelected = selectedSlotId === slot.id;
-                const fillPercent = Math.min(
-                  100,
-                  Math.round((slot.currentCapacity / slot.maxLimit) * 100)
-                );
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setSlotDrawerOpen((prev) => !prev)}
+                className="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-left hover:border-orange-500 transition-colors"
+              >
+                <Clock className="h-4 w-4 text-orange-600 shrink-0" />
+                <div>
+                  <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-900">
+                    <span>{currentSlot?.label || 'Select 15-Min Pickup Slot'}</span>
+                    <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
+                  </div>
+                  <div className="text-[11px] font-medium text-slate-500">
+                    Capacity: {currentSlot?.currentCapacity}/{currentSlot?.maxLimit} booked •{' '}
+                    <span className="font-bold text-emerald-700">
+                      {Math.max(
+                        0,
+                        (currentSlot?.maxLimit || 0) - (currentSlot?.currentCapacity || 0)
+                      )}{' '}
+                      spots open
+                    </span>
+                  </div>
+                </div>
+              </button>
 
-                return (
-                  <button
-                    key={slot.id}
-                    type="button"
-                    disabled={isFull}
-                    onClick={() => {
-                      setSelectedSlotId(slot.id);
-                      setErrorMsg(null);
-                    }}
-                    className={cn(
-                      'flex flex-col justify-between rounded-xl border p-3.5 text-left transition-all',
-                      isFull
-                        ? 'cursor-not-allowed border-red-200 bg-red-50/50 opacity-75'
-                        : isSelected
-                        ? 'border-orange-600 bg-orange-50/60 ring-2 ring-orange-600/20'
-                        : 'border-slate-200 hover:border-slate-300 bg-white'
-                    )}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="text-sm font-bold text-slate-900">{slot.label}</span>
-                      {isFull ? (
-                        <span className="rounded-full bg-red-600 px-2 py-0.5 text-[11px] font-bold text-white">
-                          SLOT FULL
-                        </span>
-                      ) : (
-                        <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
-                          {slot.maxLimit - slot.currentCapacity} left
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="mt-3">
-                      <div className="flex justify-between text-xs text-slate-500 mb-1">
-                        <span>
-                          Booked: {slot.currentCapacity}/{slot.maxLimit} orders
-                        </span>
-                        <span>{fillPercent}%</span>
-                      </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
-                        <div
-                          className={cn(
-                            'h-full transition-all',
-                            isFull
-                              ? 'bg-red-600'
-                              : fillPercent > 75
-                              ? 'bg-amber-500'
-                              : 'bg-emerald-600'
-                          )}
-                          style={{ width: `${fillPercent}%` }}
-                        />
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
+              {slotDrawerOpen && (
+                <div className="absolute left-0 mt-2 w-80 sm:w-96 rounded-2xl border border-slate-200 bg-white p-3 shadow-2xl z-40 space-y-2">
+                  <div className="flex items-center justify-between px-1 pb-1 border-b border-slate-100">
+                    <span className="text-xs font-extrabold text-slate-800">
+                      Choose 15-Minute Pickup Window
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSlotDrawerOpen(false)}
+                      className="text-xs font-bold text-slate-400 hover:text-slate-700"
+                    >
+                      Close
+                    </button>
+                  </div>
+                  {slots.map((slot) => {
+                    const isFull = slot.currentCapacity >= slot.maxLimit;
+                    const isSelected = slot.id === selectedSlotId;
+                    return (
+                      <button
+                        key={slot.id}
+                        type="button"
+                        disabled={isFull}
+                        onClick={() => {
+                          setSelectedSlotId(slot.id);
+                          setSlotDrawerOpen(false);
+                          setErrorMsg(null);
+                        }}
+                        className={cn(
+                          'flex w-full items-center justify-between rounded-xl border p-2.5 text-left transition-all',
+                          isFull
+                            ? 'cursor-not-allowed border-red-100 bg-red-50/50 opacity-60'
+                            : isSelected
+                            ? 'border-orange-600 bg-orange-50/70'
+                            : 'border-slate-100 hover:border-slate-300'
+                        )}
+                      >
+                        <div>
+                          <div className="text-xs font-bold text-slate-900">{slot.label}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {slot.currentCapacity}/{slot.maxLimit} orders booked
+                          </div>
+                        </div>
+                        {isFull ? (
+                          <span className="rounded-full bg-red-600 px-2 py-0.5 text-[10px] font-black text-white">
+                            FULL
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                            {slot.maxLimit - slot.currentCapacity} left
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-          </section>
-
-          {/* Multi-Item Combo Discount Banner */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-gradient-to-r from-orange-600 to-amber-600 px-5 py-3 text-white shadow-xs">
-            <div className="flex items-center gap-2 text-xs font-extrabold">
-              <Tag className="h-4 w-4 shrink-0" />
-              <span>
-                Multi-Item Savers: Buy 2 items = 5% OFF • Buy 3–4 items = 10% OFF • Buy 5+ items = 15% OFF!
-              </span>
-            </div>
-            <span className="rounded-full bg-white/20 px-2.5 py-0.5 text-[11px] font-bold">
-              Auto-Applied in Tray
-            </span>
           </div>
 
-          {/* Step 2: Categorized Menu */}
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-lg font-bold text-slate-900">Step 2: Choose Food & Customizations</h2>
-                <p className="text-xs text-slate-500">
-                  Click any dish image or title to view full Flipkart-style specifications & gallery
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {CATEGORIES.map((cat) => (
-                  <button
-                    key={cat}
-                    onClick={() => setSelectedCategory(cat)}
+          {/* Right: Search Input + Offers Badge */}
+          <div className="flex flex-1 sm:flex-initial items-center gap-3">
+            <div className="relative flex-1 sm:w-64">
+              <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Search Vada Pav, Dosa, Chai..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 py-2 text-xs font-semibold text-slate-800 focus:border-orange-500 focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            <div className="hidden md:flex items-center gap-1.5 rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-xs font-extrabold text-amber-900">
+              <Tag className="h-3.5 w-3.5 text-amber-600" />
+              <span>{activeVouchers.length} Festival Offers</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Main 3-Column McDonald's Layout */}
+      <div className="mx-auto max-w-[1440px] flex flex-col lg:flex-row">
+        {/* Column 1: Left Sticky Category Rail */}
+        <aside className="lg:w-44 xl:w-48 shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200/80 bg-white">
+          <div className="sticky top-16 flex lg:flex-col overflow-x-auto no-scrollbar py-2 lg:py-4">
+            {CATEGORY_RAIL.map((cat) => {
+              const active = selectedCategory === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setSelectedCategory(cat.id)}
+                  className={cn(
+                    'relative flex flex-col items-center justify-center gap-2 px-4 py-3.5 min-w-[105px] lg:min-w-0 lg:w-full text-center transition-all',
+                    active
+                      ? 'bg-amber-50/70 text-slate-950'
+                      : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                  )}
+                >
+                  {active && (
+                    <span className="hidden lg:block absolute left-0 top-2 bottom-2 w-1.5 rounded-r-full bg-orange-600" />
+                  )}
+                  <div
                     className={cn(
-                      'rounded-full px-3.5 py-1 text-xs font-semibold transition-colors',
-                      selectedCategory === cat
-                        ? 'bg-slate-900 text-white'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      'h-14 w-14 overflow-hidden rounded-full border-2 p-0.5 transition-transform',
+                      active
+                        ? 'border-orange-600 scale-105 shadow-sm'
+                        : 'border-slate-200 bg-slate-50'
                     )}
                   >
-                    {cat}
+                    <img
+                      src={cat.image}
+                      alt={cat.label}
+                      className="h-full w-full rounded-full object-cover"
+                    />
+                  </div>
+                  <span
+                    className={cn(
+                      'text-xs leading-tight',
+                      active ? 'font-black text-slate-900' : 'font-semibold'
+                    )}
+                  >
+                    {cat.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </aside>
+
+        {/* Column 2: Center Menu Grid */}
+        <main className="flex-1 px-4 py-6 sm:px-6 lg:px-8">
+          <div className="flex flex-wrap items-center justify-between gap-4 pb-5">
+            <div>
+              <h1 className="text-2xl font-black tracking-tight text-slate-900">
+                {CATEGORY_RAIL.find((c) => c.id === selectedCategory)?.label || 'Canteen Menu'}
+              </h1>
+              <div className="mt-2.5 flex items-center gap-2">
+                {[
+                  { id: 'ALL', label: 'All Items' },
+                  { id: 'VEG', label: '● Pure Veg' },
+                  { id: 'NON_VEG', label: '▲ Non-Veg' },
+                ].map((pill) => (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    onClick={() => setDietFilter(pill.id as 'ALL' | 'VEG' | 'NON_VEG')}
+                    className={cn(
+                      'rounded-full border px-3.5 py-1 text-xs font-bold transition-all',
+                      dietFilter === pill.id
+                        ? 'border-slate-900 bg-slate-900 text-white shadow-xs'
+                        : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                    )}
+                  >
+                    {pill.label}
                   </button>
                 ))}
               </div>
             </div>
 
-            <div className="mt-5 grid grid-cols-1 gap-5 sm:grid-cols-2">
+            <div className="rounded-xl bg-amber-100/80 px-3.5 py-2 text-xs font-extrabold text-amber-950">
+              Combo Saver: 2+ units = 5% OFF • 3+ units = 10% OFF
+            </div>
+          </div>
+
+          {filteredMenu.length === 0 ? (
+            <div className="rounded-3xl border border-slate-200 bg-white py-16 text-center text-sm text-slate-500">
+              No dishes match your current filter. Try switching back to <strong>All Menu</strong>.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-3">
               {filteredMenu.map((item) => {
-                const activeMod = selectedModifiers[item.id] || 'Standard';
-                const coverImage = item.images && item.images.length > 0 ? item.images[0] : null;
+                const qtyInCart = getItemCartCount(item.id);
+                const coverImage =
+                  item.images && item.images.length > 0 ? item.images[0] : null;
+                const currentMod = selectedModifiers[item.id] || 'Standard';
+                const currentExtra = getModifierExtraPrice(currentMod);
 
                 return (
                   <div
                     key={item.id}
                     className={cn(
-                      'group flex flex-col justify-between overflow-hidden rounded-2xl border transition-all',
+                      'group relative flex flex-col justify-between overflow-hidden rounded-3xl border bg-white p-4 transition-all',
                       item.available
-                        ? 'border-slate-200 bg-white hover:border-orange-300 hover:shadow-md'
-                        : 'border-slate-200 bg-slate-50 opacity-65'
+                        ? 'border-slate-200/90 hover:border-orange-300 hover:shadow-lg'
+                        : 'border-slate-200 opacity-65'
                     )}
                   >
                     <div>
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="rounded-md bg-red-600 px-2.5 py-0.5 text-[11px] font-extrabold text-white">
+                          {item.available ? `~${item.prepTimeMinutes} mins prep` : 'OUT OF STOCK'}
+                        </span>
+
+                        <span
+                          title={item.isVeg ? 'Pure Vegetarian' : 'Non-Vegetarian'}
+                          className={cn(
+                            'flex h-4 w-4 items-center justify-center rounded-xs border-2',
+                            item.isVeg ? 'border-emerald-600' : 'border-red-600'
+                          )}
+                        >
+                          <span
+                            className={cn(
+                              'h-2 w-2 rounded-full',
+                              item.isVeg ? 'bg-emerald-600' : 'bg-red-600'
+                            )}
+                          />
+                        </span>
+                      </div>
+
                       <div
                         onClick={() => {
                           setActiveProduct(item);
                           setActiveImageIdx(0);
                         }}
-                        className="relative h-44 w-full cursor-pointer overflow-hidden bg-slate-100"
+                        className="relative mx-auto my-2 h-40 w-full cursor-pointer overflow-hidden rounded-2xl bg-slate-50"
                       >
                         {coverImage ? (
                           <img
@@ -319,212 +560,233 @@ export default function CustomerOrderPage() {
                             className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                           />
                         ) : (
-                          <div className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-slate-800 via-slate-900 to-orange-950 p-4 text-center text-white">
-                            <UtensilsCrossed className="h-8 w-8 text-orange-400 mb-1.5 opacity-90" />
-                            <span className="text-xs font-extrabold uppercase tracking-wider text-orange-300">
-                              {item.category}
-                            </span>
-                            <span className="mt-0.5 text-[11px] text-slate-300">
-                              PlatePeCharcha Verified Dish
-                            </span>
+                          <div className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-slate-800 to-orange-950 text-white">
+                            <UtensilsCrossed className="h-8 w-8 text-orange-400 mb-1" />
+                            <span className="text-xs font-bold">{item.category}</span>
                           </div>
                         )}
-
-                        <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
-                          <span className="rounded-md bg-slate-900/80 px-2 py-0.5 text-[10px] font-bold text-white backdrop-blur-xs">
-                            {item.category}
-                          </span>
-                          {!item.available && (
-                            <span className="rounded-md bg-red-600 px-2 py-0.5 text-[10px] font-black text-white">
-                              OUT OF STOCK
-                            </span>
-                          )}
-                          {item.available && item.images.length > 1 && (
-                            <span className="rounded-md bg-orange-600/90 px-2 py-0.5 text-[10px] font-bold text-white">
-                              {item.images.length} Photos
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="absolute bottom-2.5 right-2.5 flex items-center gap-1 rounded-lg bg-white/95 px-2 py-1 text-[11px] font-bold text-slate-900 shadow-xs">
-                          <Eye className="h-3.5 w-3.5 text-orange-600" />
-                          <span>View Details</span>
-                        </div>
                       </div>
 
-                      <div className="p-4">
-                        <div className="flex items-start justify-between gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveProduct(item);
-                              setActiveImageIdx(0);
-                            }}
-                            className="text-left"
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveProduct(item);
+                          setActiveImageIdx(0);
+                        }}
+                        className="mt-2 block text-left"
+                      >
+                        <h2 className="text-base font-extrabold text-slate-900 group-hover:text-orange-600 transition-colors">
+                          {item.name}
+                        </h2>
+                      </button>
+                      <p className="mt-1 line-clamp-2 text-xs text-slate-500 leading-relaxed">
+                        {item.description}
+                      </p>
+
+                      {/* Inline Quick Customisation Selector on Card */}
+                      {item.available && item.modifiers.length > 0 && (
+                        <div className="mt-2.5">
+                          <select
+                            value={currentMod}
+                            onChange={(e) =>
+                              setSelectedModifiers((prev) => ({
+                                ...prev,
+                                [item.id]: e.target.value,
+                              }))
+                            }
+                            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 focus:border-orange-500 focus:bg-white focus:outline-none"
                           >
-                            <h3 className="text-base font-bold text-slate-900 group-hover:text-orange-600">
-                              {item.name}
-                            </h3>
-                          </button>
-                          <span className="text-lg font-extrabold text-slate-900">
-                            {formatINR(item.price)}
-                          </span>
+                            <option value="Standard">Standard Preparation (+₹0)</option>
+                            {item.modifiers.map((mod) => (
+                              <option key={mod} value={mod}>
+                                {mod}
+                              </option>
+                            ))}
+                          </select>
                         </div>
-
-                        <div className="mt-1 flex items-center gap-2 text-xs text-slate-500">
-                          <span className="inline-flex items-center gap-0.5 rounded bg-emerald-600 px-1.5 py-0.2 text-[11px] font-bold text-white">
-                            {item.rating} <Star className="h-2.5 w-2.5 fill-white" />
-                          </span>
-                          <span>({item.reviewsCount})</span>
-                          <span>•</span>
-                          <span>~{item.prepTimeMinutes} mins</span>
-                        </div>
-
-                        <p className="mt-2 line-clamp-2 text-xs text-slate-500">
-                          {item.description}
-                        </p>
-
-                        {item.available && item.modifiers.length > 0 && (
-                          <div className="mt-3">
-                            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                              Customization / Modifier:
-                            </label>
-                            <select
-                              value={activeMod}
-                              onChange={(e) =>
-                                setSelectedModifiers((prev) => ({
-                                  ...prev,
-                                  [item.id]: e.target.value,
-                                }))
-                              }
-                              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 focus:border-orange-500 focus:outline-none"
-                            >
-                              <option value="Standard">Standard Preparation</option>
-                              {item.modifiers.map((mod) => (
-                                <option key={mod} value={mod}>
-                                  {mod}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        )}
-                      </div>
+                      )}
                     </div>
 
-                    <div className="px-4 pb-4 pt-2 border-t border-slate-100">
-                      {item.available ? (
+                    <div className="mt-4 pt-3 border-t border-slate-100">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <span className="text-xs text-slate-400 line-through mr-1.5">
+                            {formatINR(Math.round((item.price + currentExtra) * 1.25))}
+                          </span>
+                          <span className="text-lg font-black text-slate-900">
+                            {formatINR(item.price + currentExtra)}
+                          </span>
+                        </div>
+
+                        {!item.available ? (
+                          <span className="rounded-xl bg-slate-200 px-3 py-1.5 text-xs font-bold text-slate-500">
+                            Sold Out
+                          </span>
+                        ) : qtyInCart === 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => addToCart(item)}
+                            className="flex items-center gap-1 rounded-xl bg-amber-400 px-4 py-2 text-xs font-black text-slate-950 shadow-xs hover:bg-amber-500 active:scale-95 transition-all"
+                          >
+                            <Plus className="h-3.5 w-3.5 stroke-[3]" />
+                            <span>Add</span>
+                          </button>
+                        ) : (
+                          <div className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-2 py-1">
+                            <button
+                              type="button"
+                              onClick={() => adjustMenuItemDirect(item, -1)}
+                              className="flex h-6 w-6 items-center justify-center rounded-lg bg-white text-slate-800 shadow-xs hover:bg-slate-100"
+                            >
+                              <Minus className="h-3 w-3 stroke-[3]" />
+                            </button>
+                            <span className="min-w-[20px] text-center text-xs font-black text-slate-900">
+                              {String(qtyInCart).padStart(2, '0')}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => addToCart(item)}
+                              className="flex h-6 w-6 items-center justify-center rounded-lg bg-amber-400 text-slate-950 shadow-xs hover:bg-amber-500"
+                            >
+                              <Plus className="h-3 w-3 stroke-[3]" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="mt-2.5 flex items-center justify-between text-[11px] text-slate-400">
                         <button
-                          onClick={() => addToCart(item)}
-                          className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-orange-600 px-3 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-orange-700 active:scale-[0.99]"
+                          type="button"
+                          onClick={() => {
+                            setActiveProduct(item);
+                            setActiveImageIdx(0);
+                          }}
+                          className="font-bold text-slate-500 underline decoration-dotted hover:text-orange-600"
                         >
-                          <Plus className="h-4 w-4" />
-                          <span>Add to Pre-Order</span>
+                          Details & Nutrition
                         </button>
-                      ) : (
-                        <span className="block w-full rounded-xl bg-slate-200 py-2 text-center text-xs font-bold text-slate-600">
-                          Temporarily Out of Stock
+                        <span className="flex items-center gap-1.5 font-semibold text-slate-500">
+                          <span>{item.calories} kcal</span>
+                          <span>•</span>
+                          <span className="inline-flex items-center gap-0.5 text-emerald-700 font-bold">
+                            {item.rating} <Star className="h-3 w-3 fill-emerald-600 text-emerald-600" />
+                          </span>
                         </span>
-                      )}
+                      </div>
                     </div>
                   </div>
                 );
               })}
             </div>
-          </section>
-        </div>
+          )}
+        </main>
 
-        {/* Right Column: Sticky Checkout Tray */}
-        <div className="lg:col-span-1">
-          <div className="sticky top-20 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+        {/* Column 3: Right Sticky "Your Cart" Sidebar */}
+        <aside className="lg:w-96 xl:w-[410px] shrink-0 border-t lg:border-t-0 lg:border-l border-slate-200/80 bg-white">
+          <div className="sticky top-16 flex flex-col justify-between p-5 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2">
-                <ShoppingBag className="h-5 w-5 text-orange-600" />
-                <h2 className="text-lg font-bold text-slate-900">Your Canteen Tray</h2>
+              <div>
+                <h2 className="text-lg font-black text-slate-900">Your Cart</h2>
+                <p className="text-[11px] font-medium text-slate-500">
+                  {customerName} ({rollNumber}) •{' '}
+                  <Link href="/order/profile" className="text-orange-600 font-bold hover:underline">
+                    Profile
+                  </Link>
+                </p>
               </div>
-              <span className="rounded-full bg-orange-50 px-2.5 py-0.5 text-xs font-bold text-orange-700">
-                {totalQuantity} {totalQuantity === 1 ? 'Unit' : 'Units'}
-              </span>
-            </div>
-
-            {/* Locked Customer Identity Card */}
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-              <div className="flex items-center justify-between">
-                <span className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  <UserCheck className="h-3.5 w-3.5 text-emerald-600" />
-                  <span>Ordering As (Locked)</span>
-                </span>
-                <Link
-                  href="/order/profile"
-                  className="text-[11px] font-bold text-orange-600 hover:underline"
+              {cart.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setCart([])}
+                  className="text-xs font-extrabold text-red-600 hover:underline"
                 >
-                  Change in Profile →
-                </Link>
-              </div>
-              <div className="mt-1.5 flex items-center justify-between text-xs font-extrabold text-slate-900">
-                <span>{customerName}</span>
-                <span className="rounded bg-slate-200 px-2 py-0.5 text-[11px] text-slate-700">
-                  {rollNumber}
-                </span>
-              </div>
-            </div>
-
-            {/* Cart Items List */}
-            <div className="max-h-56 overflow-y-auto divide-y divide-slate-100">
-              {cart.length === 0 ? (
-                <div className="py-8 text-center text-xs text-slate-400">
-                  Your tray is empty. Tap any dish to add it.
-                </div>
-              ) : (
-                cart.map((item, idx) => (
-                  <div
-                    key={`${item.menuItemId}-${item.customization}`}
-                    className="flex items-center justify-between py-2.5"
-                  >
-                    <div className="pr-2">
-                      <div className="text-xs font-bold text-slate-900">{item.name}</div>
-                      <div className="text-[11px] text-slate-500">{item.customization}</div>
-                      <div className="text-xs font-semibold text-orange-600 mt-0.5">
-                        {formatINR(item.price)} × {item.quantity} ={' '}
-                        <strong>{formatINR(item.price * item.quantity)}</strong>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => updateCartQty(idx, -1)}
-                        className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-200"
-                      >
-                        <Minus className="h-3.5 w-3.5" />
-                      </button>
-                      <span className="w-6 text-center text-xs font-black text-slate-900">
-                        {item.quantity}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => updateCartQty(idx, 1)}
-                        className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-200"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))
+                  Clear All
+                </button>
               )}
             </div>
 
-            {/* Festival Voucher Selector */}
+            <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 pr-1">
+              {cart.length === 0 ? (
+                <div className="py-12 text-center space-y-2">
+                  <ShoppingBag className="mx-auto h-10 w-10 text-slate-200" />
+                  <p className="text-xs font-semibold text-slate-400">
+                    Your cart is empty. Tap <strong>+ Add</strong> on any dish to begin.
+                  </p>
+                </div>
+              ) : (
+                cart.map((item, idx) => {
+                  const fullMenuObj = menu.find((m) => m.id === item.menuItemId);
+                  const thumb = fullMenuObj?.images?.[0];
+                  return (
+                    <div
+                      key={`${item.menuItemId}-${item.customization}`}
+                      className="flex items-center justify-between gap-3 py-3"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {thumb ? (
+                          <img
+                            src={thumb}
+                            alt={item.name}
+                            className="h-12 w-12 rounded-xl object-cover border border-slate-100 shrink-0"
+                          />
+                        ) : (
+                          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-orange-50 text-orange-600 shrink-0">
+                            <UtensilsCrossed className="h-5 w-5" />
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-extrabold text-slate-900">
+                            {item.name}
+                          </div>
+                          <div className="text-[11px] font-bold text-slate-700">
+                            {formatINR(item.price)} × {item.quantity} ={' '}
+                            <span className="text-orange-600">
+                              {formatINR(item.price * item.quantity)}
+                            </span>
+                          </div>
+                          <div className="text-[10px] font-semibold text-slate-500 truncate">
+                            {item.customization}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-2 py-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => updateCartQty(idx, -1)}
+                          className="flex h-6 w-6 items-center justify-center rounded-lg bg-white text-slate-800 shadow-xs"
+                        >
+                          <Minus className="h-3 w-3 stroke-[3]" />
+                        </button>
+                        <span className="min-w-[18px] text-center text-xs font-black text-slate-900">
+                          {String(item.quantity).padStart(2, '0')}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => updateCartQty(idx, 1)}
+                          className="flex h-6 w-6 items-center justify-center rounded-lg bg-amber-400 text-slate-950 shadow-xs"
+                        >
+                          <Plus className="h-3 w-3 stroke-[3]" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
             {cart.length > 0 && (
-              <div className="rounded-xl border border-orange-200 bg-orange-50/50 p-3">
-                <label className="flex items-center gap-1.5 text-xs font-bold text-orange-900 mb-1.5">
+              <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-3">
+                <label className="flex items-center gap-1.5 text-xs font-extrabold text-amber-950 mb-1.5">
                   <Ticket className="h-4 w-4 text-orange-600" />
-                  <span>Apply Festival / Special Day Voucher</span>
+                  <span>Apply Campus Festival Voucher</span>
                 </label>
                 <select
                   value={selectedVoucherId}
                   onChange={(e) => setSelectedVoucherId(e.target.value)}
-                  className="w-full rounded-lg border border-orange-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 focus:border-orange-500 focus:outline-none"
+                  className="w-full rounded-xl border border-amber-200 bg-white px-2.5 py-2 text-xs font-bold text-slate-800 focus:border-orange-500 focus:outline-none"
                 >
-                  <option value="">-- No Festival Voucher Selected --</option>
+                  <option value="">-- Select Available Voucher --</option>
                   {activeVouchers.map((v) => {
                     const rem = getRemainingVoucherBalance(customerId, v);
                     return (
@@ -534,123 +796,118 @@ export default function CustomerOrderPage() {
                     );
                   })}
                 </select>
-
                 {selectedVoucher && voucherDiscount > 0 && (
-                  <div className="mt-2 text-[11px] font-semibold text-emerald-800 space-y-0.5">
-                    <div>
-                      ✓ Applied <strong>{formatINR(voucherDiscount)}</strong> from{' '}
-                      <strong>{selectedVoucher.code}</strong>!
-                    </div>
-                    <div>
-                      ✓ Remaining Voucher Balance after this order:{' '}
-                      <strong className="underline">{formatINR(leftoverVoucherAfterOrder)}</strong>
-                    </div>
+                  <div className="mt-1.5 text-[11px] font-bold text-emerald-800">
+                    ✓ Saved {formatINR(voucherDiscount)}! Remaining balance:{' '}
+                    {formatINR(leftoverVoucherAfterOrder)}
                   </div>
                 )}
               </div>
             )}
 
-            {/* Itemized Bill Breakdown */}
             {cart.length > 0 && (
-              <div className="border-t border-slate-100 pt-3 space-y-1.5 text-xs">
+              <div className="rounded-2xl bg-slate-50 p-3.5 space-y-1.5 text-xs border border-slate-100">
                 <div className="flex justify-between text-slate-500">
-                  <span>Item Subtotal ({totalQuantity} units)</span>
-                  <span className="font-semibold text-slate-800">{formatINR(subtotal)}</span>
+                  <span>Item Total ({totalQuantity} units)</span>
+                  <span className="font-bold text-slate-800">{formatINR(subtotal)}</span>
                 </div>
-
-                <div className="flex justify-between text-emerald-700">
+                <div className="flex justify-between text-emerald-700 font-semibold">
                   <span>{bundleLabel}</span>
-                  <span className="font-bold">-{formatINR(bundleDiscount)}</span>
+                  <span>-{formatINR(bundleDiscount)}</span>
                 </div>
-
                 {voucherDiscount > 0 && (
-                  <div className="flex justify-between text-orange-600">
-                    <span>Festival Voucher ({selectedVoucher?.code})</span>
-                    <span className="font-bold">-{formatINR(voucherDiscount)}</span>
+                  <div className="flex justify-between text-orange-600 font-semibold">
+                    <span>Voucher ({selectedVoucher?.code})</span>
+                    <span>-{formatINR(voucherDiscount)}</span>
                   </div>
                 )}
-
-                <div className="flex justify-between border-t border-slate-100 pt-2 text-base font-black text-slate-900">
-                  <span>Final Payable</span>
+                <div className="flex justify-between border-t border-slate-200 pt-2 text-sm font-black text-slate-900">
+                  <span>To Pay</span>
                   <span>{formatINR(finalPayable)}</span>
                 </div>
               </div>
             )}
 
-            {/* Payment Method Selector */}
-            {cart.length > 0 && (
-              <div>
-                {finalPayable === 0 ? (
-                  <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-3 text-center">
-                    <div className="text-xs font-extrabold text-emerald-900">
-                      🎉 Final Price is ₹0! No Payment Required
-                    </div>
-                    <p className="mt-0.5 text-[11px] text-emerald-700">
-                      Covered 100% by your Festival Voucher. Order will be placed directly!
-                    </p>
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    <label className="block text-xs font-bold text-slate-700">
-                      Select Payment Option
-                    </label>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {[
-                        { id: 'ONLINE_UPI', label: 'Online UPI', icon: CreditCard },
-                        { id: 'CASH_ON_PICKUP', label: 'Cash Pickup', icon: Banknote },
-                        { id: 'CAMPUS_CARD', label: 'Campus Card', icon: Wallet },
-                      ].map((pm) => {
-                        const Icon = pm.icon;
-                        const active = paymentMethod === pm.id;
-                        return (
-                          <button
-                            key={pm.id}
-                            type="button"
-                            onClick={() => setPaymentMethod(pm.id as PaymentMethod)}
-                            className={cn(
-                              'flex flex-col items-center justify-center rounded-xl border p-2 text-[11px] font-bold transition-all',
-                              active
-                                ? 'border-orange-600 bg-orange-50 text-orange-700 ring-1 ring-orange-600'
-                                : 'border-slate-200 text-slate-600 hover:bg-slate-50'
-                            )}
-                          >
-                            <Icon className="h-4 w-4 mb-1" />
-                            <span>{pm.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+            {cart.length > 0 && finalPayable > 0 && (
+              <div className="space-y-2">
+                <label className="block text-xs font-extrabold text-slate-700">
+                  Payment Method (Verified at Counter)
+                </label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[
+                    { id: 'CASH_ON_PICKUP', label: 'Cash Pickup', icon: Banknote },
+                    { id: 'ONLINE_UPI', label: 'UPI Transfer', icon: CreditCard },
+                    { id: 'CAMPUS_CARD', label: 'Campus Card', icon: Wallet },
+                  ].map((pm) => {
+                    const Icon = pm.icon;
+                    const active = paymentMethod === pm.id;
+                    return (
+                      <button
+                        key={pm.id}
+                        type="button"
+                        onClick={() => setPaymentMethod(pm.id as PaymentMethod)}
+                        className={cn(
+                          'flex flex-col items-center justify-center rounded-xl border p-2 text-[11px] font-bold transition-all',
+                          active
+                            ? 'border-orange-600 bg-orange-50 text-orange-800 ring-1 ring-orange-600'
+                            : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                        )}
+                      >
+                        <Icon className="h-4 w-4 mb-1" />
+                        <span>{pm.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {(paymentMethod === 'ONLINE_UPI' || paymentMethod === 'CAMPUS_CARD') && (
+                  <input
+                    type="text"
+                    maxLength={12}
+                    placeholder="Enter last 4 digits of UPI UTR / Card Ref..."
+                    value={paymentRef}
+                    onChange={(e) => setPaymentRef(e.target.value)}
+                    className="w-full rounded-xl border border-blue-200 bg-blue-50/50 px-3 py-2 text-xs font-bold text-slate-900 focus:border-orange-500 focus:bg-white focus:outline-none"
+                  />
                 )}
               </div>
             )}
 
             {errorMsg && (
-              <div className="flex items-center gap-2 rounded-xl bg-red-50 p-3 text-xs font-medium text-red-700">
+              <div className="flex items-center gap-2 rounded-xl bg-red-50 p-3 text-xs font-semibold text-red-700">
                 <AlertCircle className="h-4 w-4 shrink-0" />
                 <span>{errorMsg}</span>
               </div>
             )}
 
-            <button
-              onClick={handleCheckout}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-sm font-bold text-white shadow-md hover:bg-orange-600 transition-colors"
-            >
-              <Sparkles className="h-4 w-4" />
-              <span>
-                {finalPayable === 0 && cart.length > 0
-                  ? 'Place Free Voucher Order (₹0)'
-                  : `Confirm & Pay ${formatINR(finalPayable)}`}
-              </span>
-            </button>
+            <div className="overflow-hidden rounded-2xl shadow-md">
+              <div className="bg-slate-900 px-4 py-2 text-center text-[11px] font-bold text-amber-300">
+                🔥 Prepared fresh for {currentSlot?.label.split('(')[0] || 'your slot'}
+              </div>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={handleCheckout}
+                className="flex w-full items-center justify-between bg-amber-400 px-5 py-3.5 text-sm font-black text-slate-950 hover:bg-amber-500 disabled:opacity-60 transition-colors"
+              >
+                <span>
+                  {totalQuantity} {totalQuantity === 1 ? 'Item' : 'Items'} |{' '}
+                  {formatINR(finalPayable)}
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span>{submitting ? 'Booking...' : 'Confirm Order'}</span>
+                  <ArrowRight className="h-4 w-4 stroke-[2.5]" />
+                </span>
+              </button>
+            </div>
           </div>
-        </div>
+        </aside>
       </div>
 
-      {/* Issue 1 & 9 Fix: Flipkart-Style Product Details Modal with Out-Of-Stock Protection */}
+      {/* Product Details & Customisation Modal */}
       {activeProduct && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs">
-          <div className="relative max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-3xl bg-white p-6 shadow-2xl md:p-8">
+          <div className="relative max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-3xl bg-white p-6 shadow-2xl md:p-8">
             <button
               onClick={() => setActiveProduct(null)}
               className="absolute top-4 right-4 flex h-9 w-9 items-center justify-center rounded-full bg-slate-100 text-slate-700 hover:bg-red-100 hover:text-red-600"
@@ -658,195 +915,125 @@ export default function CustomerOrderPage() {
               <X className="h-5 w-5" />
             </button>
 
-            <div className="grid grid-cols-1 gap-8 md:grid-cols-12">
-              {/* Left 5 Columns: Gallery + Stock-Guarded Action Buttons */}
-              <div className="md:col-span-5 flex flex-col justify-between">
-                <div>
-                  <div className="relative h-64 w-full overflow-hidden rounded-2xl border border-slate-200 bg-slate-100">
-                    {activeProduct.images && activeProduct.images.length > 0 ? (
-                      <img
-                        src={activeProduct.images[activeImageIdx] || activeProduct.images[0]}
-                        alt={activeProduct.name}
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      <div className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-slate-800 to-orange-950 text-white p-6 text-center">
-                        <UtensilsCrossed className="h-12 w-12 text-orange-400 mb-2" />
-                        <span className="text-sm font-bold">{activeProduct.name}</span>
-                        <span className="text-xs text-slate-300 mt-1">Default Canteen Cover</span>
-                      </div>
-                    )}
-
-                    {!activeProduct.available && (
-                      <div className="absolute inset-0 flex items-center justify-center bg-slate-950/65">
-                        <span className="rounded-xl bg-red-600 px-4 py-2 text-xs font-black uppercase tracking-wider text-white shadow-lg">
-                          Temporarily Out of Stock
-                        </span>
-                      </div>
-                    )}
-                  </div>
-
-                  {activeProduct.images && activeProduct.images.length > 1 && (
-                    <div className="mt-3 flex items-center gap-2.5">
-                      {activeProduct.images.slice(0, 3).map((imgUrl, idx) => (
-                        <button
-                          key={idx}
-                          type="button"
-                          onClick={() => setActiveImageIdx(idx)}
-                          className={cn(
-                            'h-16 w-16 overflow-hidden rounded-xl border-2 transition-all',
-                            activeImageIdx === idx
-                              ? 'border-orange-600 ring-2 ring-orange-600/30'
-                              : 'border-slate-200 opacity-70 hover:opacity-100'
-                          )}
-                        >
-                          <img src={imgUrl} alt="thumb" className="h-full w-full object-cover" />
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* Issue 1 Fix: Disable Add/Pre-order completely if activeProduct.available is false */}
-                <div className="mt-6">
-                  {activeProduct.available ? (
-                    <div className="grid grid-cols-2 gap-3">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          addToCart(activeProduct);
-                          setActiveProduct(null);
-                        }}
-                        className="flex items-center justify-center gap-1.5 rounded-xl bg-amber-500 py-3 text-xs font-extrabold text-white shadow-sm hover:bg-amber-600"
-                      >
-                        <Plus className="h-4 w-4" />
-                        <span>ADD TO TRAY</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          addToCart(activeProduct);
-                          setActiveProduct(null);
-                        }}
-                        className="flex items-center justify-center gap-1.5 rounded-xl bg-orange-600 py-3 text-xs font-extrabold text-white shadow-sm hover:bg-orange-700"
-                      >
-                        <Sparkles className="h-4 w-4" />
-                        <span>PRE-ORDER NOW</span>
-                      </button>
-                    </div>
+            <div className="grid grid-cols-1 gap-6 md:grid-cols-12">
+              <div className="md:col-span-5 space-y-3">
+                <div className="relative h-60 w-full overflow-hidden rounded-2xl border border-slate-200 bg-slate-50">
+                  {activeProduct.images && activeProduct.images.length > 0 ? (
+                    <img
+                      src={activeProduct.images[activeImageIdx] || activeProduct.images[0]}
+                      alt={activeProduct.name}
+                      className="h-full w-full object-cover"
+                    />
                   ) : (
-                    <div className="flex w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50 py-3.5 text-xs font-extrabold text-red-700 cursor-not-allowed">
-                      <Ban className="h-4 w-4" />
-                      <span>CURRENTLY OUT OF STOCK — CANNOT ADD TO TRAY</span>
+                    <div className="flex h-full w-full flex-col items-center justify-center bg-slate-900 text-white">
+                      <UtensilsCrossed className="h-10 w-10 text-orange-400" />
                     </div>
                   )}
                 </div>
+
+                {activeProduct.images && activeProduct.images.length > 1 && (
+                  <div className="flex gap-2">
+                    {activeProduct.images.slice(0, 3).map((imgUrl, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => setActiveImageIdx(idx)}
+                        className={cn(
+                          'h-14 w-14 overflow-hidden rounded-xl border-2',
+                          activeImageIdx === idx
+                            ? 'border-orange-600'
+                            : 'border-slate-200 opacity-70'
+                        )}
+                      >
+                        <img src={imgUrl} alt="thumb" className="h-full w-full object-cover" />
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
-              {/* Right 7 Columns: Flipkart Specifications */}
               <div className="md:col-span-7 space-y-4">
                 <div>
-                  <div className="flex items-center gap-2 text-xs font-bold text-slate-400">
-                    <span>Canteen Menu</span>
-                    <span>›</span>
-                    <span className="text-orange-600">{activeProduct.category}</span>
-                    <span>›</span>
-                    <span className="text-emerald-700">
-                      {activeProduct.isVeg ? '● Pure Veg' : '● Non-Veg'}
-                    </span>
-                  </div>
-                  <h2 className="mt-1 text-2xl font-black text-slate-900">{activeProduct.name}</h2>
-
-                  <div className="mt-2 flex items-center gap-3">
-                    <span className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2 py-0.5 text-xs font-bold text-white">
-                      {activeProduct.rating} <Star className="h-3 w-3 fill-white" />
-                    </span>
-                    <span className="text-xs font-semibold text-slate-500">
-                      {activeProduct.reviewsCount} Verified Student Ratings
-                    </span>
-                    <span
-                      className={cn(
-                        'rounded-full px-2.5 py-0.5 text-[11px] font-bold',
-                        activeProduct.available
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : 'bg-red-100 text-red-700'
-                      )}
-                    >
-                      {activeProduct.available ? 'In Stock' : 'Out of Stock'}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="rounded-2xl bg-slate-50 p-4 border border-slate-100">
-                  <div className="text-xs font-bold text-emerald-700">Special Campus Price</div>
-                  <div className="mt-0.5 flex items-baseline gap-3">
-                    <span className="text-3xl font-black text-slate-900">
-                      {formatINR(activeProduct.price)}
-                    </span>
-                    <span className="text-sm text-slate-400 line-through">
-                      {formatINR(Math.round(activeProduct.price * 1.25))}
-                    </span>
-                    <span className="text-xs font-extrabold text-emerald-600">20% Campus Subsidy</span>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
-                    Available Canteen & Festival Offers
-                  </h3>
-                  <ul className="space-y-1.5 text-xs text-slate-600">
-                    <li className="flex items-center gap-2">
-                      <Tag className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                      <span>
-                        <strong>Combo Offer:</strong> Buy 2 items get 5% OFF; Buy 3+ items get 10% OFF; Buy 5+ get 15% OFF.
-                      </span>
-                    </li>
-                    <li className="flex items-center gap-2">
-                      <Ticket className="h-3.5 w-3.5 text-orange-600 shrink-0" />
-                      <span>
-                        <strong>Festival Voucher:</strong> Apply Diwali / Utsav Vouchers at checkout for instant ₹0 orders & carry-over balance!
-                      </span>
-                    </li>
-                  </ul>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 p-3.5 text-xs">
-                  <div>
-                    <span className="text-slate-400 block">Est. Kitchen Prep Time</span>
-                    <strong className="text-slate-800">~{activeProduct.prepTimeMinutes} Minutes</strong>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block">Energy / Nutrition</span>
-                    <strong className="text-slate-800 flex items-center gap-1">
-                      <Flame className="h-3.5 w-3.5 text-orange-500" />
-                      {activeProduct.calories} kcal per serving
-                    </strong>
-                  </div>
-                </div>
-
-                <div>
-                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
-                    Dish Description
-                  </h3>
-                  <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+                  <span className="text-xs font-extrabold uppercase text-orange-600">
+                    {activeProduct.category} • {activeProduct.isVeg ? 'Pure Veg' : 'Non-Veg'}
+                  </span>
+                  <h2 className="mt-1 text-2xl font-black text-slate-900">
+                    {activeProduct.name}
+                  </h2>
+                  <p className="mt-2 text-xs text-slate-600 leading-relaxed">
                     {activeProduct.description}
                   </p>
                 </div>
 
-                <div>
-                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 mb-1.5">
-                    Key Ingredients
-                  </h3>
-                  <div className="flex flex-wrap gap-1.5">
-                    {activeProduct.ingredients.map((ing) => (
-                      <span
-                        key={ing}
-                        className="rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700"
-                      >
-                        {ing}
-                      </span>
-                    ))}
+                {activeProduct.available && activeProduct.modifiers.length > 0 && (
+                  <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5">
+                    <label className="flex items-center gap-1.5 text-xs font-extrabold text-slate-800 mb-2">
+                      <SlidersHorizontal className="h-3.5 w-3.5 text-orange-600" />
+                      <span>Choose Preparation Customisation</span>
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      {['Standard', ...activeProduct.modifiers].map((mod) => {
+                        const isPicked = activeModalModifier === mod;
+                        return (
+                          <button
+                            key={mod}
+                            type="button"
+                            onClick={() =>
+                              setSelectedModifiers((prev) => ({
+                                ...prev,
+                                [activeProduct.id]: mod,
+                              }))
+                            }
+                            className={cn(
+                              'rounded-xl border px-3 py-1.5 text-xs font-bold transition-all',
+                              isPicked
+                                ? 'border-orange-600 bg-orange-600 text-white'
+                                : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                            )}
+                          >
+                            {mod}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
+                )}
+
+                <div className="flex flex-wrap gap-1.5">
+                  {activeProduct.ingredients.map((ing) => (
+                    <span
+                      key={ing}
+                      className="rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700"
+                    >
+                      {ing}
+                    </span>
+                  ))}
+                </div>
+
+                <div className="pt-2">
+                  {activeProduct.available ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        addToCart(activeProduct, activeModalModifier);
+                        setActiveProduct(null);
+                      }}
+                      className="flex w-full items-center justify-center gap-2 rounded-2xl bg-amber-400 py-3.5 text-sm font-black text-slate-950 shadow-md hover:bg-amber-500"
+                    >
+                      <Sparkles className="h-4 w-4" />
+                      <span>
+                        Add to Cart — {formatINR(activeModalTotalPrice)}
+                        {activeModalExtra > 0
+                          ? ` (${formatINR(activeProduct.price)} + ${formatINR(activeModalExtra)})`
+                          : ''}
+                      </span>
+                    </button>
+                  ) : (
+                    <div className="flex w-full items-center justify-center gap-2 rounded-2xl bg-red-50 py-3 text-xs font-extrabold text-red-700">
+                      <Ban className="h-4 w-4" />
+                      <span>Temporarily Out of Stock</span>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
