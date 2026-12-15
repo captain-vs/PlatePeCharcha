@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import {
   BarChart3,
   IndianRupee,
@@ -10,9 +11,10 @@ import {
   CreditCard,
   Layers,
   Tag,
+  ArrowLeft,
 } from 'lucide-react';
 import { useCanteenStore } from '@/lib/store';
-import { formatINR, formatToken, cn } from '@/lib/utils';
+import { formatINR, formatToken, formatDateTime, cn } from '@/lib/utils';
 
 export default function AdminAnalyticsPage() {
   const { orders, menu, slots, hydrated } = useCanteenStore();
@@ -21,9 +23,13 @@ export default function AdminAnalyticsPage() {
     return <div className="p-8 text-center text-slate-500">Loading Analytics...</div>;
   }
 
-  // Exclude CANCELLED orders from revenue, GMV, and dish sales velocity
-  const validOrders = orders.filter((o) => o.status !== 'CANCELLED');
-  const cancelledOrdersCount = orders.filter((o) => o.status === 'CANCELLED').length;
+  // Exclude CANCELLED and 24-hr EXPIRED orders from revenue, GMV, and dish sales velocity
+  const validOrders = orders.filter(
+    (o) => o.status !== 'CANCELLED' && o.status !== 'EXPIRED'
+  );
+  const cancelledOrExpiredCount = orders.filter(
+    (o) => o.status === 'CANCELLED' || o.status === 'EXPIRED'
+  ).length;
 
   // 1. Core KPI Calculations
   const totalRevenue = validOrders.reduce((sum, o) => sum + o.totalAmount, 0);
@@ -123,6 +129,13 @@ export default function AdminAnalyticsPage() {
             <BarChart3 className="h-6 w-6" />
           </div>
           <div>
+            <Link
+              href="/admin/menu"
+              className="inline-flex items-center gap-1 text-[11px] font-extrabold text-slate-500 hover:text-orange-600 mb-0.5"
+            >
+              <ArrowLeft className="h-3 w-3" />
+              <span>Back to Menu & Security Control</span>
+            </Link>
             <h1 className="text-2xl font-black text-slate-900">
               Canteen Seller Hub & Live Operations Analytics
             </h1>
@@ -156,7 +169,7 @@ export default function AdminAnalyticsPage() {
           </div>
           <div className="mt-2 text-3xl font-black text-slate-900">{validOrders.length}</div>
           <div className="mt-1 text-[11px] font-semibold text-slate-500">
-            Cancelled Before Prep: {cancelledOrdersCount}
+            Cancelled / 24h Expired: {cancelledOrExpiredCount}
           </div>
         </div>
 
@@ -342,7 +355,7 @@ export default function AdminAnalyticsPage() {
             </h2>
             <div className="mt-4 space-y-3 text-xs">
               {[
-                { key: 'ONLINE_UPI', label: 'Online UPI (Pre-Paid)', color: 'bg-emerald-600' },
+                { key: 'ONLINE_UPI', label: 'Online UPI (Declared)', color: 'bg-emerald-600' },
                 { key: 'CASH_ON_PICKUP', label: 'Cash on Counter Pickup', color: 'bg-amber-500' },
                 { key: 'CAMPUS_CARD', label: 'College Campus Card', color: 'bg-blue-600' },
                 {
@@ -401,44 +414,55 @@ export default function AdminAnalyticsPage() {
       <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
         <h2 className="text-base font-extrabold text-slate-900">Live Canteen Token Ledger</h2>
         <div className="mt-4 divide-y divide-slate-100 max-h-72 overflow-y-auto">
-          {orders.map((o) => (
-            <div
-              key={o.id}
-              className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
-            >
-              <div>
-                <span
-                  className={cn(
-                    'font-black mr-2',
-                    o.status === 'CANCELLED'
-                      ? 'text-red-500 line-through'
-                      : 'text-slate-900'
-                  )}
-                >
-                  {formatToken(o.tokenNumber)}
-                </span>
-                <span className="font-bold text-slate-800">{o.customerName}</span>
-                <span className="ml-1.5 text-slate-400">({o.rollNumber})</span>
-                <span className="ml-2 text-slate-500">• {o.slotLabel.split('(')[0]}</span>
+          {orders.map((o) => {
+            const isNegative =
+              o.status === 'CANCELLED' ||
+              o.status === 'EXPIRED' ||
+              o.status === 'NO_SHOW';
+            return (
+              <div
+                key={o.id}
+                className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+              >
+                <div>
+                  <span
+                    className={cn(
+                      'font-black mr-2',
+                      isNegative ? 'text-red-500 line-through' : 'text-slate-900'
+                    )}
+                  >
+                    {formatToken(o.tokenNumber)}
+                  </span>
+                  <span className="font-bold text-slate-800">{o.customerName}</span>
+                  <span className="ml-1.5 text-slate-400">({o.rollNumber})</span>
+                  <span className="ml-2 text-slate-500">
+                    • {o.slotLabel.split('(')[0].trim()} • {formatDateTime(o.createdAt)}
+                  </span>
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                    {o.paymentMethod.replace(/_/g, ' ')}
+                  </span>
+                  <span className="font-black text-slate-900">{formatINR(o.totalAmount)}</span>
+                  <span
+                    className={cn(
+                      'rounded-md px-2 py-0.5 font-bold',
+                      isNegative
+                        ? 'bg-red-100 text-red-700'
+                        : 'bg-orange-50 text-orange-700'
+                    )}
+                  >
+                    {o.status}
+                  </span>
+                </div>
               </div>
-              <div className="flex items-center gap-3">
-                <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
-                  {o.paymentMethod.replace(/_/g, ' ')}
-                </span>
-                <span className="font-black text-slate-900">{formatINR(o.totalAmount)}</span>
-                <span
-                  className={cn(
-                    'rounded-md px-2 py-0.5 font-bold',
-                    o.status === 'CANCELLED'
-                      ? 'bg-red-100 text-red-700'
-                      : 'bg-orange-50 text-orange-700'
-                  )}
-                >
-                  {o.status}
-                </span>
-              </div>
+            );
+          })}
+          {orders.length === 0 && (
+            <div className="py-8 text-center text-xs text-slate-400">
+              No orders recorded in the token ledger yet.
             </div>
-          ))}
+          )}
         </div>
       </div>
     </div>

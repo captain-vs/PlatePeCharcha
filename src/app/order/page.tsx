@@ -7,6 +7,8 @@ import {
   ShoppingBag,
   Clock,
   AlertCircle,
+  AlertTriangle,
+  ShieldBan,
   Plus,
   Minus,
   Ticket,
@@ -24,10 +26,10 @@ import {
   ArrowRight,
   Sparkles,
 } from 'lucide-react';
-import { useCanteenStore } from '@/lib/store';
+import { useCanteenStore, getModifierExtraPrice } from '@/lib/store';
 import { useAuth } from '@/lib/auth';
 import { MenuItem, OrderItem, PaymentMethod } from '@/types';
-import { formatINR, cn } from '@/lib/utils';
+import { formatINR, formatDateTime, cn } from '@/lib/utils';
 
 const CATEGORY_RAIL = [
   {
@@ -62,13 +64,6 @@ const CATEGORY_RAIL = [
   },
 ] as const;
 
-// Extracts extra surcharge from modifiers like "Cheese Slice (+₹15)" or "Double Paneer (+25)"
-function getModifierExtraPrice(modifier?: string): number {
-  if (!modifier || modifier === 'Standard') return 0;
-  const match = modifier.match(/\+\s*(?:₹|rs\.?|inr)?\s*(\d+)/i);
-  return match ? Number(match[1]) : 0;
-}
-
 export default function CustomerOrderPage() {
   const router = useRouter();
   const {
@@ -76,6 +71,7 @@ export default function CustomerOrderPage() {
     slots,
     vouchers,
     getRemainingVoucherBalance,
+    getUserStrikeRecord,
     placeOrder,
     hydrated,
   } = useCanteenStore();
@@ -92,14 +88,13 @@ export default function CustomerOrderPage() {
   const [selectedVoucherId, setSelectedVoucherId] = useState<string>('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('CASH_ON_PICKUP');
   const [paymentRef, setPaymentRef] = useState<string>('');
+  const [acknowledgedDisclaimer, setAcknowledgedDisclaimer] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState<boolean>(false);
 
-  // Product Detail & Customisation Modal
   const [activeProduct, setActiveProduct] = useState<MenuItem | null>(null);
   const [activeImageIdx, setActiveImageIdx] = useState<number>(0);
 
-  // Ensure a valid, open slot is always selected even if admin edits/deletes slots
   useEffect(() => {
     if (!hydrated || slots.length === 0) return;
     const found = slots.find((s) => s.id === selectedSlotId);
@@ -123,6 +118,10 @@ export default function CustomerOrderPage() {
   const customerName = user?.name || 'Student';
   const rollNumber = user?.rollNumber || 'MCA-06';
 
+  const strikeRecord = getUserStrikeRecord(customerId);
+  const noShowCount = strikeRecord?.noShowCount || user?.noShowCount || 0;
+  const isBlocked = Boolean(strikeRecord?.isBlocked || user?.isBlocked);
+
   const currentSlot = slots.find((s) => s.id === selectedSlotId) || slots[0];
 
   const filteredMenu = menu.filter((item) => {
@@ -144,6 +143,10 @@ export default function CustomerOrderPage() {
       .reduce((sum, c) => sum + c.quantity, 0);
 
   const addToCart = (item: MenuItem, customMod?: string) => {
+    if (isBlocked) {
+      setErrorMsg('Your ordering privileges are currently suspended due to 2 uncollected orders.');
+      return;
+    }
     if (!item.available) {
       setErrorMsg(`${item.name} is currently out of stock.`);
       return;
@@ -251,8 +254,18 @@ export default function CustomerOrderPage() {
   const finalPayable = Math.max(0, priceAfterBundle - voucherDiscount);
 
   const handleCheckout = async () => {
+    if (isBlocked) {
+      setErrorMsg(
+        'Account Blocked: Please visit the Canteen Administration desk offline to resolve your 2 uncollected orders.'
+      );
+      return;
+    }
     if (cart.length === 0) {
       setErrorMsg('Your cart is empty. Add at least one dish to pre-order.');
+      return;
+    }
+    if (!acknowledgedDisclaimer) {
+      setErrorMsg('Please accept the timely pickup commitment disclaimer before ordering.');
       return;
     }
     if (
@@ -270,6 +283,7 @@ export default function CustomerOrderPage() {
     const res = await placeOrder({
       customerId,
       customerName,
+      customerEmail: user?.email,
       rollNumber,
       slotId: currentSlot?.id || selectedSlotId,
       items: cart,
@@ -290,7 +304,6 @@ export default function CustomerOrderPage() {
     router.push(`/order/status/${res.order.id}`);
   };
 
-  // Dynamic price calculation for the open product modal
   const activeModalModifier = activeProduct
     ? selectedModifiers[activeProduct.id] || 'Standard'
     : 'Standard';
@@ -301,10 +314,58 @@ export default function CustomerOrderPage() {
 
   return (
     <div className="min-h-screen bg-[#FAF9F6] text-slate-900">
+      {/* ACCOUNT BLOCKED ALERT (2 Strikes Reached) */}
+      {isBlocked && (
+        <div className="border-b border-red-300 bg-red-600 px-4 py-4 text-white">
+          <div className="mx-auto flex max-w-[1440px] flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <ShieldBan className="h-6 w-6 shrink-0 mt-0.5" />
+              <div>
+                <div className="text-sm font-black uppercase tracking-wide">
+                  Ordering Suspended — Account Blocked (2/2 Uncollected Orders)
+                </div>
+                <p className="text-xs text-red-100 mt-0.5">
+                  You failed to collect 2 scheduled canteen orders. To prevent food wastage, new orders are disabled. Please meet the <strong>Canteen Manager offline</strong> to explain and reactivate your account.
+                </p>
+              </div>
+            </div>
+            <Link
+              href="/help"
+              className="shrink-0 rounded-xl bg-white px-4 py-2 text-xs font-black text-red-700 hover:bg-red-50"
+            >
+              Contact Canteen Desk
+            </Link>
+          </div>
+        </div>
+      )}
+
+      {/* STRIKE 1 WARNING DISCLAIMER NOTIFICATION */}
+      {!isBlocked && noShowCount === 1 && (
+        <div className="border-b border-amber-300 bg-amber-100 px-4 py-3.5 text-amber-950">
+          <div className="mx-auto flex max-w-[1440px] items-start gap-3">
+            <AlertTriangle className="h-5 w-5 text-amber-700 shrink-0 mt-0.5" />
+            <div className="text-xs leading-relaxed">
+              <span className="font-black uppercase text-amber-900">
+                ⚠️ Final Warning Disclaimer (Strike 1 of 2):{' '}
+              </span>
+              You previously placed an order (
+              {strikeRecord?.strikes?.[0]
+                ? `Token #T-${strikeRecord.strikes[0].tokenNumber} on ${formatDateTime(
+                    strikeRecord.strikes[0].timestamp
+                  )}`
+                : 'Uncollected Order'}
+              ) and did not collect it within your pickup window.{' '}
+              <strong>
+                Once you place an order, you must collect it on time. One more uncollected order will automatically block your account!
+              </strong>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Top Utility Bar: Pickup Slot Selector + Search + Offers */}
       <div className="border-b border-slate-200/90 bg-white shadow-xs">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3">
-          {/* Left: Mode Pill + Interactive 15-Min Pickup Slot Selector */}
           <div className="flex flex-wrap items-center gap-2.5">
             <div className="flex items-center gap-2 rounded-xl bg-orange-600 px-3.5 py-2 text-xs font-black uppercase tracking-wide text-white shadow-xs">
               <UtensilsCrossed className="h-4 w-4" />
@@ -395,7 +456,6 @@ export default function CustomerOrderPage() {
             </div>
           </div>
 
-          {/* Right: Search Input + Offers Badge */}
           <div className="flex flex-1 sm:flex-initial items-center gap-3">
             <div className="relative flex-1 sm:w-64">
               <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
@@ -416,7 +476,7 @@ export default function CustomerOrderPage() {
         </div>
       </div>
 
-      {/* Main 3-Column McDonald's Layout */}
+      {/* Main 3-Column Layout */}
       <div className="mx-auto max-w-[1440px] flex flex-col lg:flex-row">
         {/* Column 1: Left Sticky Category Rail */}
         <aside className="lg:w-44 xl:w-48 shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200/80 bg-white">
@@ -583,7 +643,6 @@ export default function CustomerOrderPage() {
                         {item.description}
                       </p>
 
-                      {/* Inline Quick Customisation Selector on Card */}
                       {item.available && item.modifiers.length > 0 && (
                         <div className="mt-2.5">
                           <select
@@ -625,8 +684,9 @@ export default function CustomerOrderPage() {
                         ) : qtyInCart === 0 ? (
                           <button
                             type="button"
+                            disabled={isBlocked}
                             onClick={() => addToCart(item)}
-                            className="flex items-center gap-1 rounded-xl bg-amber-400 px-4 py-2 text-xs font-black text-slate-950 shadow-xs hover:bg-amber-500 active:scale-95 transition-all"
+                            className="flex items-center gap-1 rounded-xl bg-amber-400 px-4 py-2 text-xs font-black text-slate-950 shadow-xs hover:bg-amber-500 disabled:opacity-40 active:scale-95 transition-all"
                           >
                             <Plus className="h-3.5 w-3.5 stroke-[3]" />
                             <span>Add</span>
@@ -645,6 +705,7 @@ export default function CustomerOrderPage() {
                             </span>
                             <button
                               type="button"
+                              disabled={isBlocked}
                               onClick={() => addToCart(item)}
                               className="flex h-6 w-6 items-center justify-center rounded-lg bg-amber-400 text-slate-950 shadow-xs hover:bg-amber-500"
                             >
@@ -669,7 +730,8 @@ export default function CustomerOrderPage() {
                           <span>{item.calories} kcal</span>
                           <span>•</span>
                           <span className="inline-flex items-center gap-0.5 text-emerald-700 font-bold">
-                            {item.rating} <Star className="h-3 w-3 fill-emerald-600 text-emerald-600" />
+                            {item.rating}{' '}
+                            <Star className="h-3 w-3 fill-emerald-600 text-emerald-600" />
                           </span>
                         </span>
                       </div>
@@ -705,9 +767,9 @@ export default function CustomerOrderPage() {
               )}
             </div>
 
-            <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 pr-1">
+            <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 pr-1">
               {cart.length === 0 ? (
-                <div className="py-12 text-center space-y-2">
+                <div className="py-10 text-center space-y-2">
                   <ShoppingBag className="mx-auto h-10 w-10 text-slate-200" />
                   <p className="text-xs font-semibold text-slate-400">
                     Your cart is empty. Tap <strong>+ Add</strong> on any dish to begin.
@@ -873,6 +935,24 @@ export default function CustomerOrderPage() {
               </div>
             )}
 
+            {/* Timely Pickup Commitment Disclaimer */}
+            {cart.length > 0 && (
+              <label className="flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-[11px] text-slate-600 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={acknowledgedDisclaimer}
+                  onChange={(e) => setAcknowledgedDisclaimer(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-300 text-orange-600 focus:ring-orange-500"
+                />
+                <span>
+                  I agree to collect my meal during the selected pickup window (valid up to 24 hrs).{' '}
+                  <strong className="text-slate-800">
+                    2 uncollected orders result in automatic account block.
+                  </strong>
+                </span>
+              </label>
+            )}
+
             {errorMsg && (
               <div className="flex items-center gap-2 rounded-xl bg-red-50 p-3 text-xs font-semibold text-red-700">
                 <AlertCircle className="h-4 w-4 shrink-0" />
@@ -886,16 +966,18 @@ export default function CustomerOrderPage() {
               </div>
               <button
                 type="button"
-                disabled={submitting}
+                disabled={submitting || isBlocked}
                 onClick={handleCheckout}
-                className="flex w-full items-center justify-between bg-amber-400 px-5 py-3.5 text-sm font-black text-slate-950 hover:bg-amber-500 disabled:opacity-60 transition-colors"
+                className="flex w-full items-center justify-between bg-amber-400 px-5 py-3.5 text-sm font-black text-slate-950 hover:bg-amber-500 disabled:opacity-50 transition-colors"
               >
                 <span>
                   {totalQuantity} {totalQuantity === 1 ? 'Item' : 'Items'} |{' '}
                   {formatINR(finalPayable)}
                 </span>
                 <span className="flex items-center gap-1.5">
-                  <span>{submitting ? 'Booking...' : 'Confirm Order'}</span>
+                  <span>
+                    {isBlocked ? 'Account Blocked' : submitting ? 'Booking...' : 'Confirm Order'}
+                  </span>
                   <ArrowRight className="h-4 w-4 stroke-[2.5]" />
                 </span>
               </button>
@@ -1014,11 +1096,12 @@ export default function CustomerOrderPage() {
                   {activeProduct.available ? (
                     <button
                       type="button"
+                      disabled={isBlocked}
                       onClick={() => {
                         addToCart(activeProduct, activeModalModifier);
                         setActiveProduct(null);
                       }}
-                      className="flex w-full items-center justify-center gap-2 rounded-2xl bg-amber-400 py-3.5 text-sm font-black text-slate-950 shadow-md hover:bg-amber-500"
+                      className="flex w-full items-center justify-center gap-2 rounded-2xl bg-amber-400 py-3.5 text-sm font-black text-slate-950 shadow-md hover:bg-amber-500 disabled:opacity-50"
                     >
                       <Sparkles className="h-4 w-4" />
                       <span>

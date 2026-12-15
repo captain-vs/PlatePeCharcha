@@ -5,11 +5,10 @@ import {
   onAuthStateChanged,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
   signOut,
-  updatePassword as fbUpdatePassword,
+  updatePassword,
   deleteUser as fbDeleteUser,
-  EmailAuthProvider,
-  reauthenticateWithCredential,
 } from 'firebase/auth';
 import {
   doc,
@@ -17,137 +16,133 @@ import {
   setDoc,
   updateDoc,
   deleteDoc,
-  onSnapshot,
+  collection,
+  query,
+  where,
+  getDocs,
+  runTransaction,
 } from 'firebase/firestore';
 import { auth, db } from '@/lib/firebase';
-import { UserAccount, UserRole } from '@/types';
+import { Role, UserProfile } from '@/types';
 
-const SESSION_CACHE_KEY = 'platepecharcha_fb_user_cache';
+const SESSION_CACHE_KEY = 'ppc_user_session_v3';
 
-// Only maps email -> role on initial database seed (NO passwords stored in frontend code!)
-const STAFF_ROLE_MAP: Record<string, { role: UserRole; name: string }> = {
-  'kitchen@canteen.edu': {
-    role: 'KITCHEN_ADMIN',
-    name: 'Kitchen Head Chef',
-  },
-  'admin@canteen.edu': {
-    role: 'SUPER_ADMIN',
-    name: 'Canteen Manager',
-  },
-};
-
-export function getHomeRouteForRole(role: UserRole): string {
-  if (role === 'CUSTOMER') return '/order';
+export function getHomeRouteForRole(role: Role): string {
   if (role === 'KITCHEN_ADMIN') return '/kitchen';
-  return '/admin/menu';
+  if (role === 'SUPER_ADMIN') return '/admin/menu';
+  return '/order';
+}
+
+function inferRoleFromEmail(email: string): Role {
+  const clean = email.trim().toLowerCase();
+  if (clean === 'kitchen@canteen.edu') return 'KITCHEN_ADMIN';
+  if (clean === 'admin@canteen.edu') return 'SUPER_ADMIN';
+  return 'CUSTOMER';
+}
+
+export interface RegisterParams {
+  name: string;
+  email: string;
+  password: string;
+  rollNumber?: string;
+  phone?: string;
+  dietaryPreference?: 'VEG' | 'NON_VEG' | 'ALL';
 }
 
 export function useAuth() {
-  const [user, setUser] = useState<UserAccount | null>(null);
+  const [user, setUser] = useState<UserProfile | null>(null);
   const [hydrated, setHydrated] = useState(false);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      const cached = sessionStorage.getItem(SESSION_CACHE_KEY);
-      if (cached) {
-        try {
-          setUser(JSON.parse(cached));
-        } catch {
-          // ignore
-        }
+      try {
+        const cached = sessionStorage.getItem(SESSION_CACHE_KEY);
+        if (cached) setUser(JSON.parse(cached));
+      } catch {
+        // ignore cache parse errors
       }
     }
 
-    let unsubscribeSnapshot: (() => void) | null = null;
-
-    const unsubscribeAuth = onAuthStateChanged(auth, async (fbUser) => {
-      if (unsubscribeSnapshot) {
-        unsubscribeSnapshot();
-        unsubscribeSnapshot = null;
-      }
-
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
       if (!fbUser) {
-        setUser(null);
         if (typeof window !== 'undefined') {
           sessionStorage.removeItem(SESSION_CACHE_KEY);
         }
+        setUser(null);
         setHydrated(true);
         return;
       }
 
-      const userDocRef = doc(db, 'users', fbUser.uid);
+      try {
+        const userRef = doc(db, 'users', fbUser.uid);
+        const snap = await getDoc(userRef);
 
-      unsubscribeSnapshot = onSnapshot(
-        userDocRef,
-        async (snap) => {
-          if (snap.exists()) {
-            const data = snap.data() as UserAccount;
-            setUser(data);
-            if (typeof window !== 'undefined') {
-              sessionStorage.setItem(SESSION_CACHE_KEY, JSON.stringify(data));
-            }
-          } else {
-            const lowerEmail = (fbUser.email || '').toLowerCase();
-            const staffInfo = STAFF_ROLE_MAP[lowerEmail];
-            const fallbackProfile: UserAccount = {
-              id: fbUser.uid,
-              name: staffInfo ? staffInfo.name : fbUser.displayName || 'Student',
-              email: lowerEmail,
-              password: '',
-              role: staffInfo ? staffInfo.role : 'CUSTOMER',
-              rollNumber: staffInfo ? 'STAFF-ID' : 'MCA-06',
-              phone: staffInfo ? '+91 00000 00000' : '+91 98765 43210',
-              dietaryPreference: 'Veg',
-            };
-            await setDoc(userDocRef, fallbackProfile);
-            setUser(fallbackProfile);
-            if (typeof window !== 'undefined') {
-              sessionStorage.setItem(SESSION_CACHE_KEY, JSON.stringify(fallbackProfile));
-            }
+        if (snap.exists()) {
+          const profile = snap.data() as UserProfile;
+          setUser(profile);
+          if (typeof window !== 'undefined') {
+            sessionStorage.setItem(SESSION_CACHE_KEY, JSON.stringify(profile));
           }
-          setHydrated(true);
-        },
-        () => {
-          setHydrated(true);
+        } else {
+          const fallbackProfile: UserProfile = {
+            id: fbUser.uid,
+            name: fbUser.displayName || fbUser.email?.split('@')[0] || 'Student',
+            email: fbUser.email || '',
+            rollNumber: 'MCA-06',
+            phone: '',
+            dietaryPreference: 'ALL',
+            role: inferRoleFromEmail(fbUser.email || ''),
+            createdAt: Date.now(),
+            noShowCount: 0,
+            isBlocked: false,
+          };
+          await setDoc(userRef, fallbackProfile);
+          setUser(fallbackProfile);
+          if (typeof window !== 'undefined') {
+            sessionStorage.setItem(SESSION_CACHE_KEY, JSON.stringify(fallbackProfile));
+          }
         }
-      );
+      } catch (err) {
+        console.warn('Auth profile sync warning:', err);
+      } finally {
+        setHydrated(true);
+      }
     });
 
-    return () => {
-      unsubscribeAuth();
-      if (unsubscribeSnapshot) unsubscribeSnapshot();
-    };
+    return () => unsubscribe();
   }, []);
 
-  // Unified Login: Works for Customer, Kitchen KDS, and Canteen Manager automatically
   const login = async (
     email: string,
     password: string
-  ): Promise<{ success: boolean; error?: string; user?: UserAccount }> => {
-    const cleanEmail = email.trim().toLowerCase();
-
+  ): Promise<{ success: boolean; error?: string; user?: UserProfile }> => {
     try {
-      const userCredential = await signInWithEmailAndPassword(auth, cleanEmail, password);
-      const uid = userCredential.user.uid;
-      const userDocRef = doc(db, 'users', uid);
-      const snap = await getDoc(userDocRef);
+      const cleanEmail = String(email ?? '').trim().toLowerCase();
+      if (!cleanEmail || !password) {
+        return { success: false, error: 'Please enter both email address and password.' };
+      }
 
-      let profile: UserAccount;
+      const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+      const userRef = doc(db, 'users', cred.user.uid);
+      const snap = await getDoc(userRef);
+
+      let profile: UserProfile;
       if (snap.exists()) {
-        profile = snap.data() as UserAccount;
+        profile = snap.data() as UserProfile;
       } else {
-        const staffInfo = STAFF_ROLE_MAP[cleanEmail];
         profile = {
-          id: uid,
-          name: staffInfo ? staffInfo.name : cleanEmail.split('@')[0],
+          id: cred.user.uid,
+          name: cleanEmail.split('@')[0],
           email: cleanEmail,
-          password: '',
-          role: staffInfo ? staffInfo.role : 'CUSTOMER',
-          rollNumber: staffInfo ? 'STAFF-ID' : 'MCA-06',
-          phone: staffInfo ? '+91 00000 00000' : '+91 98765 43210',
-          dietaryPreference: 'Veg',
+          rollNumber: inferRoleFromEmail(cleanEmail) === 'CUSTOMER' ? 'MCA-06' : 'STAFF-01',
+          phone: '',
+          dietaryPreference: 'ALL',
+          role: inferRoleFromEmail(cleanEmail),
+          createdAt: Date.now(),
+          noShowCount: 0,
+          isBlocked: false,
         };
-        await setDoc(userDocRef, profile);
+        await setDoc(userRef, profile);
       }
 
       setUser(profile);
@@ -156,141 +151,119 @@ export function useAuth() {
       }
       return { success: true, user: profile };
     } catch (err: any) {
-      let msg = 'Invalid email or password.';
-      if (err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential') {
-        msg = 'Incorrect email or password.';
-      } else if (err.code === 'auth/user-not-found') {
-        msg = 'No account found with this email. Please Sign Up first.';
-      } else if (err.code === 'auth/too-many-requests') {
-        msg = 'Too many failed login attempts. Account temporarily locked for security.';
-      }
-      return { success: false, error: msg };
+      return {
+        success: false,
+        error:
+          err?.code === 'auth/invalid-credential' || err?.code === 'auth/wrong-password'
+            ? 'Invalid email or password. Please check your credentials or use Forgot Password.'
+            : err?.message || 'Login failed.',
+      };
     }
   };
 
-  // Sign Up: Strictly creates CUSTOMER accounts only
-  const signup = async (
-    name: string,
-    email: string,
-    password: string,
-    rollNumber?: string,
-    phone?: string
-  ): Promise<{ success: boolean; error?: string; user?: UserAccount }> => {
-    const cleanEmail = email.trim().toLowerCase();
-
-    if (STAFF_ROLE_MAP[cleanEmail]) {
-      return {
-        success: false,
-        error: 'This email address is restricted and cannot be registered.',
-      };
-    }
-
-    if (password.length < 6) {
-      return {
-        success: false,
-        error: 'Password must be at least 6 characters long.',
-      };
-    }
-
+  // Supports both object ({ name, email, password, rollNumber, phone }) and positional arguments
+  const register = async (
+    paramsOrName: RegisterParams | string,
+    emailArg?: string,
+    passwordArg?: string,
+    rollNumberArg?: string,
+    phoneArg?: string,
+    dietaryArg?: 'VEG' | 'NON_VEG' | 'ALL'
+  ): Promise<{ success: boolean; error?: string; user?: UserProfile }> => {
     try {
-      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-      const newUser: UserAccount = {
+      const normalized: RegisterParams =
+        typeof paramsOrName === 'object' && paramsOrName !== null
+          ? paramsOrName
+          : {
+              name: String(paramsOrName ?? ''),
+              email: String(emailArg ?? ''),
+              password: String(passwordArg ?? ''),
+              rollNumber: String(rollNumberArg ?? ''),
+              phone: String(phoneArg ?? ''),
+              dietaryPreference: dietaryArg || 'ALL',
+            };
+
+      const cleanName = String(normalized.name ?? '').trim();
+      const cleanEmail = String(normalized.email ?? '').trim().toLowerCase();
+      const cleanPassword = String(normalized.password ?? '');
+      const cleanRoll = String(normalized.rollNumber ?? '').trim().toUpperCase() || 'MCA-06';
+      const cleanPhone = String(normalized.phone ?? '').trim();
+
+      if (!cleanName) {
+        return { success: false, error: 'Please enter your full name.' };
+      }
+      if (!cleanEmail) {
+        return { success: false, error: 'Please enter a valid email address.' };
+      }
+      if (cleanPassword.length < 6) {
+        return { success: false, error: 'Password must be at least 6 characters long.' };
+      }
+
+      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, cleanPassword);
+
+      const newProfile: UserProfile = {
         id: cred.user.uid,
-        name: name.trim(),
+        name: cleanName,
         email: cleanEmail,
-        password: '',
-        role: 'CUSTOMER',
-        rollNumber: rollNumber?.trim() || 'MCA-06',
-        phone: phone?.trim() || '+91 98765 43210',
-        dietaryPreference: 'Veg',
+        rollNumber: cleanRoll,
+        phone: cleanPhone,
+        dietaryPreference: normalized.dietaryPreference || 'ALL',
+        role: inferRoleFromEmail(cleanEmail),
+        createdAt: Date.now(),
+        noShowCount: 0,
+        isBlocked: false,
       };
 
-      await setDoc(doc(db, 'users', cred.user.uid), newUser);
-      setUser(newUser);
+      await setDoc(doc(db, 'users', cred.user.uid), newProfile);
+      setUser(newProfile);
       if (typeof window !== 'undefined') {
-        sessionStorage.setItem(SESSION_CACHE_KEY, JSON.stringify(newUser));
+        sessionStorage.setItem(SESSION_CACHE_KEY, JSON.stringify(newProfile));
       }
-
-      return { success: true, user: newUser };
+      return { success: true, user: newProfile };
     } catch (err: any) {
-      let msg = 'Could not create account.';
-      if (err.code === 'auth/email-already-in-use') {
-        msg = 'An account with this email already exists. Please login.';
-      } else if (err.code === 'auth/weak-password') {
-        msg = 'Password should be at least 6 characters.';
-      }
-      return { success: false, error: msg };
-    }
-  };
-
-  const updateProfile = async (updates: {
-    name: string;
-    rollNumber?: string;
-    phone?: string;
-    dietaryPreference?: 'Veg' | 'Non-Veg' | 'Jain';
-  }): Promise<{ success: boolean; message: string }> => {
-    if (!auth.currentUser || !user) {
-      return { success: false, message: 'You must be logged in.' };
-    }
-
-    try {
-      const updatedFields = {
-        name: updates.name.trim() || user.name,
-        rollNumber: updates.rollNumber?.trim() || user.rollNumber || 'MCA-06',
-        phone: updates.phone?.trim() || user.phone || '',
-        dietaryPreference: updates.dietaryPreference || user.dietaryPreference || 'Veg',
-      };
-
-      await updateDoc(doc(db, 'users', auth.currentUser.uid), updatedFields);
-      return { success: true, message: 'Profile saved to Cloud Firestore!' };
-    } catch {
-      return { success: false, message: 'Failed to update profile in Firestore.' };
-    }
-  };
-
-  const updatePassword = async (
-    currentPassword: string,
-    newPassword: string
-  ): Promise<{ success: boolean; message: string }> => {
-    const fbUser = auth.currentUser;
-    if (!fbUser || !fbUser.email) {
-      return { success: false, message: 'Not logged in.' };
-    }
-    if (newPassword.trim().length < 6) {
       return {
         success: false,
-        message: 'New password must be at least 6 characters.',
-      };
-    }
-
-    try {
-      const credential = EmailAuthProvider.credential(fbUser.email, currentPassword);
-      await reauthenticateWithCredential(fbUser, credential);
-      await fbUpdatePassword(fbUser, newPassword);
-      return { success: true, message: 'Password updated successfully!' };
-    } catch {
-      return {
-        success: false,
-        message: 'Current password is incorrect or session expired.',
+        error:
+          err?.code === 'auth/email-already-in-use'
+            ? 'An account with this email already exists. Please log in instead.'
+            : err?.code === 'auth/weak-password'
+            ? 'Password should be at least 6 characters.'
+            : err?.message || 'Registration failed.',
       };
     }
   };
 
-  const deleteAccount = async (): Promise<boolean> => {
-    const fbUser = auth.currentUser;
-    if (!fbUser) return false;
+  const resetPassword = async (
+    email: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    const cleanEmail = String(email ?? '').trim().toLowerCase();
+    if (!cleanEmail) {
+      return { success: false, error: 'Please enter your registered email address first.' };
+    }
+
+    if (cleanEmail === 'kitchen@canteen.edu' || cleanEmail === 'admin@canteen.edu') {
+      return {
+        success: false,
+        error:
+          'Staff demo credentials are managed by Canteen Administration. Please use your student account email.',
+      };
+    }
 
     try {
-      await deleteDoc(doc(db, 'users', fbUser.uid));
-      await fbDeleteUser(fbUser);
-      if (typeof window !== 'undefined') {
-        sessionStorage.removeItem(SESSION_CACHE_KEY);
-      }
-      setUser(null);
-      return true;
-    } catch {
-      alert('For security, please log out and log back in right before deleting your account.');
-      return false;
+      await sendPasswordResetEmail(auth, cleanEmail);
+      return { success: true };
+    } catch (err: any) {
+      return {
+        success: false,
+        error:
+          err?.code === 'auth/user-not-found'
+            ? 'No account found with this email address.'
+            : err?.code === 'auth/invalid-email'
+            ? 'Please enter a valid email address.'
+            : err?.code === 'auth/too-many-requests'
+            ? 'Too many reset attempts. Please wait a few minutes and try again.'
+            : err?.message || 'Could not send password reset email.',
+      };
     }
   };
 
@@ -302,14 +275,104 @@ export function useAuth() {
     setUser(null);
   };
 
+  const updateProfile = async (updates: Partial<UserProfile>): Promise<boolean> => {
+    if (!user) return false;
+    try {
+      const safeUpdates: Partial<UserProfile> = {
+        name: updates.name ?? user.name,
+        rollNumber: updates.rollNumber ?? user.rollNumber,
+        phone: updates.phone ?? user.phone,
+        dietaryPreference: updates.dietaryPreference ?? user.dietaryPreference,
+      };
+      await updateDoc(doc(db, 'users', user.id), safeUpdates);
+      const nextUser = { ...user, ...safeUpdates };
+      setUser(nextUser);
+      if (typeof window !== 'undefined') {
+        sessionStorage.setItem(SESSION_CACHE_KEY, JSON.stringify(nextUser));
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const changePassword = async (
+    newPassword: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    const fbUser = auth.currentUser;
+    if (!fbUser) return { success: false, error: 'Not authenticated.' };
+    try {
+      await updatePassword(fbUser, newPassword);
+      return { success: true };
+    } catch (err: any) {
+      return {
+        success: false,
+        error:
+          err?.code === 'auth/requires-recent-login'
+            ? 'For security, please log out and log back in before changing your password.'
+            : err?.message || 'Failed to update password.',
+      };
+    }
+  };
+
+  const deleteAccount = async (): Promise<boolean> => {
+    const fbUser = auth.currentUser;
+    if (!fbUser) return false;
+
+    try {
+      const uid = fbUser.uid;
+
+      const ticketsSnap = await getDocs(
+        query(collection(db, 'support_tickets'), where('userId', '==', uid))
+      );
+      for (const d of ticketsSnap.docs) {
+        await deleteDoc(d.ref);
+      }
+
+      const ordersSnap = await getDocs(
+        query(collection(db, 'orders'), where('customerId', '==', uid))
+      );
+      for (const d of ordersSnap.docs) {
+        await deleteDoc(d.ref);
+      }
+
+      const stateRef = doc(db, 'canteen_state', 'live_operations');
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(stateRef);
+        if (snap.exists()) {
+          const data = snap.data();
+          const filteredOrders = (data.orders || []).filter(
+            (o: any) => o.customerId !== uid
+          );
+          tx.update(stateRef, { orders: filteredOrders });
+        }
+      });
+
+      await deleteDoc(doc(db, 'users', uid));
+      await fbDeleteUser(fbUser);
+
+      if (typeof window !== 'undefined') {
+        sessionStorage.removeItem(SESSION_CACHE_KEY);
+      }
+      setUser(null);
+      return true;
+    } catch {
+      alert('For security, please log out and log back in right before deleting your account.');
+      return false;
+    }
+  };
+
   return {
     user,
     hydrated,
     login,
-    signup,
-    updateProfile,
-    updatePassword,
-    deleteAccount,
+    register,
+    signup: register,
+    resetPassword,
     logout,
+    updateProfile,
+    changePassword,
+    updateUserPassword: changePassword,
+    deleteAccount,
   };
 }

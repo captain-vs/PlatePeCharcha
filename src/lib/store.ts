@@ -2,7 +2,13 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { nanoid } from 'nanoid';
-import { doc, onSnapshot, setDoc, deleteDoc } from 'firebase/firestore';
+import {
+  doc,
+  onSnapshot,
+  setDoc,
+  deleteDoc,
+  runTransaction,
+} from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import {
   MenuItem,
@@ -12,18 +18,37 @@ import {
   OrderStatus,
   FestivalVoucher,
   PaymentMethod,
+  UserStrikeRecord,
+  WasteItem,
+  WasteResolutionStatus,
+  AdminNotification,
 } from '@/types';
 
-const STORAGE_KEY = 'platepecharcha_state_v2';
+const STORAGE_KEY = 'platepecharcha_live_v4';
 const FIRESTORE_STATE_DOC = doc(db, 'canteen_state', 'live_operations');
+const ONE_DAY_MS = 24 * 60 * 60 * 1000; // 24-hour maximum lifecycle for any active order
+
+function getTodayDateString(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function getModifierExtraPrice(modifier?: string): number {
+  if (!modifier || modifier === 'Standard') return 0;
+  const match = modifier.match(/\+\s*(?:₹|rs\.?|inr)?\s*(\d+)/i);
+  return match ? Number(match[1]) : 0;
+}
 
 interface CanteenState {
+  activeDate: string;
   menu: MenuItem[];
   slots: TimeSlot[];
   orders: Order[];
   vouchers: FestivalVoucher[];
   voucherUsedAmounts: Record<string, number>;
   lastTokenNumber: number;
+  userStrikes: Record<string, UserStrikeRecord>;
+  wasteItems: WasteItem[];
+  adminNotifications: AdminNotification[];
 }
 
 const INITIAL_VOUCHERS: FestivalVoucher[] = [
@@ -94,7 +119,7 @@ const INITIAL_MENU: MenuItem[] = [
     price: 70,
     prepTimeMinutes: 7,
     available: true,
-    modifiers: ['Extra Crispy', 'Butter Topping', 'Extra Sambar'],
+    modifiers: ['Extra Crispy', 'Butter Topping (+₹10)', 'Extra Sambar'],
     images: [
       'https://images.unsplash.com/photo-1668236543090-82eba5ee5976?auto=format&fit=crop&w=800&q=80',
       'https://images.unsplash.com/photo-1589301760014-d929f3979dbc?auto=format&fit=crop&w=800&q=80',
@@ -114,7 +139,7 @@ const INITIAL_MENU: MenuItem[] = [
     price: 65,
     prepTimeMinutes: 6,
     available: true,
-    modifiers: ['Extra Mayo', 'Double Paneer', 'No Capsicum'],
+    modifiers: ['Extra Mayo', 'Double Paneer (+₹20)', 'No Capsicum'],
     images: [
       'https://images.unsplash.com/photo-1626700051175-6818013e1d4f?auto=format&fit=crop&w=800&q=80',
     ],
@@ -171,7 +196,7 @@ const INITIAL_MENU: MenuItem[] = [
     price: 50,
     prepTimeMinutes: 3,
     available: true,
-    modifiers: ['Less Ice', 'Extra Chocolate Drizzle', 'Strong Coffee'],
+    modifiers: ['Less Ice', 'Extra Chocolate Drizzle (+₹10)', 'Strong Coffee'],
     images: [],
     description:
       'Creamy cafe-style blended cold coffee topped with rich chocolate drizzle and frothy milk foam.',
@@ -190,7 +215,7 @@ const INITIAL_SLOTS: TimeSlot[] = [
     startTime: 'Now',
     endTime: '+10m',
     isImmediate: true,
-    currentCapacity: 2,
+    currentCapacity: 0,
     maxLimit: 10,
   },
   {
@@ -198,7 +223,7 @@ const INITIAL_SLOTS: TimeSlot[] = [
     label: '11:00 AM – 11:15 AM (Short Break)',
     startTime: '11:00',
     endTime: '11:15',
-    currentCapacity: 4,
+    currentCapacity: 0,
     maxLimit: 8,
   },
   {
@@ -206,7 +231,7 @@ const INITIAL_SLOTS: TimeSlot[] = [
     label: '11:15 AM – 11:30 AM (Short Break)',
     startTime: '11:15',
     endTime: '11:30',
-    currentCapacity: 8,
+    currentCapacity: 0,
     maxLimit: 8,
   },
   {
@@ -214,7 +239,7 @@ const INITIAL_SLOTS: TimeSlot[] = [
     label: '01:15 PM – 01:30 PM (Lunch Break)',
     startTime: '13:15',
     endTime: '13:30',
-    currentCapacity: 3,
+    currentCapacity: 0,
     maxLimit: 12,
   },
   {
@@ -222,113 +247,97 @@ const INITIAL_SLOTS: TimeSlot[] = [
     label: '01:30 PM – 01:45 PM (Lunch Break)',
     startTime: '13:30',
     endTime: '13:45',
-    currentCapacity: 1,
+    currentCapacity: 0,
     maxLimit: 12,
   },
 ];
 
-const INITIAL_ORDERS: Order[] = [
-  {
-    id: 'ord-demo-100',
-    tokenNumber: 4108,
-    customerId: 'usr-cust-1',
-    customerName: 'Sneha Patil',
-    rollNumber: 'MCA-19',
-    slotId: 'slot-now',
-    slotLabel: 'Immediate Pickup (Now)',
-    items: [
-      { menuItemId: 'item-5', name: 'Mini Rajma Chawal Bowl', price: 80, quantity: 1, customization: 'With Salad' },
-    ],
-    subtotal: 80,
-    bundleDiscount: 0,
-    voucherDiscount: 0,
-    totalAmount: 80,
-    paymentMethod: 'ONLINE_UPI',
-    status: 'COMPLETED',
-    createdAt: Date.now() - 900000,
-    updatedAt: Date.now() - 420000,
-  },
-  {
-    id: 'ord-demo-101',
-    tokenNumber: 5824,
-    customerId: 'usr-cust-1',
-    customerName: 'Aarav Sharma',
-    rollNumber: 'MCA-12',
-    slotId: 'slot-now',
-    slotLabel: 'Immediate Pickup (Now)',
-    items: [
-      { menuItemId: 'item-1', name: 'Mumbai Vada Pav', price: 25, quantity: 2, customization: 'Extra Dry Garlic Chutney' },
-      { menuItemId: 'item-6', name: 'Cutting Masala Chai', price: 15, quantity: 2, customization: 'Strong Ginger' },
-    ],
-    subtotal: 80,
-    bundleDiscount: 8,
-    voucherDiscount: 0,
-    totalAmount: 72,
-    paymentMethod: 'ONLINE_UPI',
-    status: 'PREPARING',
-    createdAt: Date.now() - 240000,
-    updatedAt: Date.now() - 120000,
-  },
-  {
-    id: 'ord-demo-102',
-    tokenNumber: 7391,
-    customerName: 'Priya Nair',
-    rollNumber: 'MCA-24',
-    slotId: 'slot-now',
-    slotLabel: 'Immediate Pickup (Now)',
-    items: [
-      { menuItemId: 'item-3', name: 'Mysore Masala Dosa', price: 70, quantity: 1, customization: 'Extra Crispy' },
-      { menuItemId: 'item-1', name: 'Mumbai Vada Pav', price: 25, quantity: 1, customization: 'Standard' },
-    ],
-    subtotal: 95,
-    bundleDiscount: 5,
-    voucherDiscount: 0,
-    totalAmount: 90,
-    paymentMethod: 'CASH_ON_PICKUP',
-    status: 'QUEUED',
-    createdAt: Date.now() - 180000,
-    updatedAt: Date.now() - 180000,
-  },
-  {
-    id: 'ord-demo-103',
-    tokenNumber: 8462,
-    customerName: 'Rohan Deshmukh',
-    rollNumber: 'MCA-08',
-    slotId: 'slot-1',
-    slotLabel: '11:00 AM – 11:15 AM (Short Break)',
-    items: [
-      { menuItemId: 'item-7', name: 'Thick Cold Coffee', price: 50, quantity: 2, customization: 'Extra Chocolate Drizzle' },
-    ],
-    subtotal: 100,
-    bundleDiscount: 5,
-    voucherDiscount: 0,
-    totalAmount: 95,
-    paymentMethod: 'CASH_ON_PICKUP',
-    status: 'READY',
-    createdAt: Date.now() - 360000,
-    updatedAt: Date.now() - 30000,
-  },
-];
-
 const DEFAULT_STATE: CanteenState = {
+  activeDate: getTodayDateString(),
   menu: INITIAL_MENU,
   slots: INITIAL_SLOTS,
-  orders: INITIAL_ORDERS,
+  orders: [],
   vouchers: INITIAL_VOUCHERS,
   voucherUsedAmounts: {},
-  lastTokenNumber: 8462,
+  lastTokenNumber: 1000,
+  userStrikes: {},
+  wasteItems: [],
+  adminNotifications: [],
 };
 
-// Generates a 100% unique, non-repeating 4-digit token number (#T-1000 to #T-9999)
-function generateUniqueTokenNumber(existingOrders: Order[]): number {
-  const existingTokens = new Set(existingOrders.map((o) => o.tokenNumber));
-  for (let attempt = 0; attempt < 9000; attempt++) {
-    const candidate = Math.floor(1000 + Math.random() * 9000);
-    if (!existingTokens.has(candidate)) {
+function allocateFourDigitToken(existingOrders: Order[]): number {
+  const activeTokens = new Set(
+    existingOrders
+      .filter((o) => ['SCHEDULED', 'QUEUED', 'PREPARING', 'READY'].includes(o.status))
+      .map((o) => o.tokenNumber)
+  );
+  const seed = Math.floor(1000 + Math.random() * 9000);
+  for (let step = 0; step < 9000; step++) {
+    const candidate = ((seed - 1000 + step) % 9000) + 1000;
+    if (!activeTokens.has(candidate)) {
       return candidate;
     }
   }
-  return Date.now() % 100000;
+  return 1000 + (existingOrders.length % 9000);
+}
+
+// 1. Daily Slot Capacity Reset + 2. Automatic 24-Hour Order Expiration
+function normalizeState(raw: CanteenState): { state: CanteenState; didMutate: boolean } {
+  const now = Date.now();
+  const today = getTodayDateString();
+  let didMutate = false;
+
+  let nextSlots = [...(raw.slots || INITIAL_SLOTS)];
+  let activeDate = raw.activeDate || today;
+
+  // Reset daily slot capacities if a new calendar day started
+  if (activeDate !== today) {
+    activeDate = today;
+    nextSlots = nextSlots.map((s) => ({ ...s, currentCapacity: 0 }));
+    didMutate = true;
+  }
+
+  // Expire any order still in SCHEDULED, QUEUED, or PREPARING for more than 24 hours (1 full day)
+  const expiredSlotCounts: Record<string, number> = {};
+  const nextOrders = (raw.orders || []).map((ord) => {
+    const isStaleActive =
+      (ord.status === 'SCHEDULED' || ord.status === 'QUEUED' || ord.status === 'PREPARING') &&
+      now - ord.createdAt > ONE_DAY_MS;
+
+    if (isStaleActive) {
+      didMutate = true;
+      expiredSlotCounts[ord.slotId] = (expiredSlotCounts[ord.slotId] || 0) + 1;
+      return {
+        ...ord,
+        status: 'EXPIRED' as OrderStatus,
+        statusReason:
+          'Auto-cancelled: 24-hour preparation & pickup timeline expired.',
+        updatedAt: now,
+      };
+    }
+    return ord;
+  });
+
+  if (Object.keys(expiredSlotCounts).length > 0) {
+    nextSlots = nextSlots.map((s) =>
+      expiredSlotCounts[s.id]
+        ? { ...s, currentCapacity: Math.max(0, s.currentCapacity - expiredSlotCounts[s.id]) }
+        : s
+    );
+  }
+
+  return {
+    state: {
+      ...raw,
+      activeDate,
+      slots: nextSlots,
+      orders: nextOrders,
+      userStrikes: raw.userStrikes || {},
+      wasteItems: raw.wasteItems || [],
+      adminNotifications: raw.adminNotifications || [],
+    },
+    didMutate,
+  };
 }
 
 function getLocalCache(): CanteenState {
@@ -337,7 +346,7 @@ function getLocalCache(): CanteenState {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_STATE;
     const parsed = JSON.parse(raw);
-    return { ...DEFAULT_STATE, ...parsed };
+    return normalizeState({ ...DEFAULT_STATE, ...parsed }).state;
   } catch {
     return DEFAULT_STATE;
   }
@@ -367,15 +376,23 @@ export function useCanteenStore() {
       (snapshot) => {
         if (snapshot.exists()) {
           const cloudData = snapshot.data() as CanteenState;
-          const merged: CanteenState = {
+          const mergedRaw: CanteenState = {
             ...DEFAULT_STATE,
             ...cloudData,
+            orders: cloudData.orders || [],
             vouchers: cloudData.vouchers || INITIAL_VOUCHERS,
             voucherUsedAmounts: cloudData.voucherUsedAmounts || {},
+            userStrikes: cloudData.userStrikes || {},
+            wasteItems: cloudData.wasteItems || [],
+            adminNotifications: cloudData.adminNotifications || [],
           };
-          setState(merged);
+          const { state: normalized, didMutate } = normalizeState(mergedRaw);
+          setState(normalized);
           if (typeof window !== 'undefined') {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+          }
+          if (didMutate) {
+            setDoc(FIRESTORE_STATE_DOC, normalized).catch(() => {});
           }
         } else {
           setDoc(FIRESTORE_STATE_DOC, DEFAULT_STATE).catch(() => {});
@@ -404,9 +421,22 @@ export function useCanteenStore() {
     [state.voucherUsedAmounts]
   );
 
-  const placeOrder = (params: {
+  const getUserStrikeRecord = useCallback(
+    (userId: string): UserStrikeRecord | null => {
+      return state.userStrikes?.[userId] || null;
+    },
+    [state.userStrikes]
+  );
+
+  // Transactional Order Placement with:
+  // 1. Account Block Enforcement (2+ No-Shows)
+  // 2. Anti-Spam Concurrent Order Cap (Max 2 active orders per student)
+  // 3. Server/Authoritative Price & Modifier Surcharge Recalculation
+  // 4. Atomic 15-Min Slot Capacity Lock + 24-Hour Expiration Timestamp
+  const placeOrder = async (params: {
     customerId: string;
     customerName: string;
+    customerEmail?: string;
     rollNumber: string;
     slotId: string;
     items: OrderItem[];
@@ -415,129 +445,447 @@ export function useCanteenStore() {
     appliedVoucher?: FestivalVoucher | null;
     voucherDiscount: number;
     totalAmount: number;
-    paymentRef?: string;
     paymentMethod: PaymentMethod;
-  }): { success: boolean; error?: string; order?: Order } => {
-    const current = state;
-    const slotIndex = current.slots.findIndex((s) => s.id === params.slotId);
-    if (slotIndex === -1) return { success: false, error: 'Selected time slot not found.' };
+    paymentRef?: string;
+  }): Promise<{ success: boolean; error?: string; order?: Order }> => {
+    try {
+      const createdOrder = await runTransaction(db, async (transaction) => {
+        const snap = await transaction.get(FIRESTORE_STATE_DOC);
+        const currentRaw = snap.exists() ? (snap.data() as CanteenState) : DEFAULT_STATE;
+        const current = normalizeState({ ...DEFAULT_STATE, ...currentRaw }).state;
 
-    const slot = current.slots[slotIndex];
-    if (slot.currentCapacity >= slot.maxLimit) {
-      return { success: false, error: 'Slot Full! Please choose another 15-minute pickup window.' };
-    }
+        // 1. Security Check: Reject if student is blocked due to 2 uncollected no-shows
+        const strikeRec = current.userStrikes?.[params.customerId];
+        if (strikeRec?.isBlocked) {
+          throw new Error(
+            'Account Blocked: You have 2 uncollected canteen orders. Please meet the Canteen Administrator offline to resolve this and unblock your account.'
+          );
+        }
 
-    // Issue Unique 4-Digit Non-Repeating Token (#T-XXXX)
-    const uniqueToken = generateUniqueTokenNumber(current.orders);
-    const initialStatus: OrderStatus = slot.isImmediate ? 'QUEUED' : 'SCHEDULED';
+        // 2. Anti-Misuse Rate Limit: Prevent flooding with more than 2 active uncollected orders
+        const activeUserOrders = (current.orders || []).filter(
+          (o) =>
+            o.customerId === params.customerId &&
+            ['SCHEDULED', 'QUEUED', 'PREPARING', 'READY'].includes(o.status)
+        );
+        if (activeUserOrders.length >= 2) {
+          throw new Error(
+            'Active Order Limit Reached: You already have 2 active orders in progress. Please collect them before placing another.'
+          );
+        }
 
-    const newOrder: Order = {
-      id: `ord-${nanoid(8)}`,
-      tokenNumber: uniqueToken,
-      customerId: params.customerId,
-      customerName: params.customerName.trim() || 'Student',
-      rollNumber: params.rollNumber.trim() || 'MCA-06',
-      slotId: slot.id,
-      slotLabel: slot.label,
-      items: params.items,
-      subtotal: params.subtotal,
-      bundleDiscount: params.bundleDiscount,
-      voucherCode: params.appliedVoucher?.code || '',
-      voucherDiscount: params.voucherDiscount,
-      totalAmount: params.totalAmount,
-      paymentMethod: params.totalAmount === 0 ? 'FREE_VOUCHER' : params.paymentMethod,
-      paymentRef: params.paymentRef?.trim() || '',
-      status: initialStatus,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    };
+        // 3. Validate Slot Availability
+        const slotIndex = current.slots.findIndex((s) => s.id === params.slotId);
+        if (slotIndex === -1) {
+          throw new Error('Selected pickup time slot was not found.');
+        }
 
-    const updatedSlots = [...current.slots];
-    updatedSlots[slotIndex] = {
-      ...slot,
-      currentCapacity: slot.currentCapacity + 1,
-    };
+        const slot = current.slots[slotIndex];
+        if (slot.currentCapacity >= slot.maxLimit) {
+          throw new Error(
+            'Slot Full! Another student just took the last spot in this 15-minute window.'
+          );
+        }
 
-    const updatedVoucherUsage = { ...current.voucherUsedAmounts };
-    if (params.appliedVoucher && params.voucherDiscount > 0) {
-      const key = `${params.customerId}_${params.appliedVoucher.id}`;
-      updatedVoucherUsage[key] = (updatedVoucherUsage[key] || 0) + params.voucherDiscount;
-    }
+        // 4. Authoritative Price Recalculation (Prevents client-side price tampering)
+        const verifiedItems: OrderItem[] = params.items.map((cartItem) => {
+          const menuEntry = current.menu.find((m) => m.id === cartItem.menuItemId);
+          if (!menuEntry || !menuEntry.available) {
+            throw new Error(`${cartItem.name} is currently unavailable.`);
+          }
+          const verifiedUnitPrice =
+            menuEntry.price + getModifierExtraPrice(cartItem.customization);
+          return {
+            ...cartItem,
+            name: menuEntry.name,
+            price: verifiedUnitPrice,
+            quantity: Math.max(1, Math.min(20, Math.round(cartItem.quantity))),
+          };
+        });
 
-    const nextState: CanteenState = {
-      ...current,
-      slots: updatedSlots,
-      orders: [newOrder, ...current.orders],
-      voucherUsedAmounts: updatedVoucherUsage,
-      lastTokenNumber: uniqueToken,
-    };
+        const verifiedSubtotal = verifiedItems.reduce(
+          (sum, i) => sum + i.price * i.quantity,
+          0
+        );
+        const totalUnits = verifiedItems.reduce((sum, i) => sum + i.quantity, 0);
+        const discountPct =
+          totalUnits >= 5 ? 15 : totalUnits >= 3 ? 10 : totalUnits === 2 ? 5 : 0;
+        const verifiedBundleDiscount = Math.round((verifiedSubtotal * discountPct) / 100);
+        const afterBundle = Math.max(0, verifiedSubtotal - verifiedBundleDiscount);
 
-    setState(nextState);
-    persistToFirestore(nextState);
-    setDoc(doc(db, 'orders', newOrder.id), newOrder).catch(() => {});
+        let verifiedVoucherDiscount = 0;
+        if (params.appliedVoucher) {
+          const vch = current.vouchers.find(
+            (v) => v.id === params.appliedVoucher?.id && v.active
+          );
+          if (vch) {
+            const key = `${params.customerId}_${vch.id}`;
+            const alreadyUsed = current.voucherUsedAmounts[key] || 0;
+            const rem = Math.max(0, vch.amount - alreadyUsed);
+            verifiedVoucherDiscount = Math.min(afterBundle, rem);
+          }
+        }
 
-    return { success: true, order: newOrder };
-  };
+        const verifiedFinalPayable = Math.max(0, afterBundle - verifiedVoucherDiscount);
+        const now = Date.now();
+        const uniqueToken = allocateFourDigitToken(current.orders || []);
+        const initialStatus: OrderStatus = slot.isImmediate ? 'QUEUED' : 'SCHEDULED';
 
-  // Stage-Locked Order Cancellation: Allowed ONLY in SCHEDULED or QUEUED states
-  const cancelOrder = (orderId: string): { success: boolean; message: string } => {
-    const targetOrder = state.orders.find((o) => o.id === orderId);
-    if (!targetOrder) {
-      return { success: false, message: 'Order not found.' };
-    }
+        const newOrder: Order = {
+          id: `ord-${nanoid(8)}`,
+          tokenNumber: uniqueToken,
+          customerId: params.customerId,
+          customerName: params.customerName.trim() || 'Student',
+          rollNumber: params.rollNumber.trim() || 'MCA-06',
+          slotId: slot.id,
+          slotLabel: slot.label,
+          items: verifiedItems,
+          subtotal: verifiedSubtotal,
+          bundleDiscount: verifiedBundleDiscount,
+          voucherCode: params.appliedVoucher?.code || '',
+          voucherDiscount: verifiedVoucherDiscount,
+          totalAmount: verifiedFinalPayable,
+          paymentMethod: verifiedFinalPayable === 0 ? 'FREE_VOUCHER' : params.paymentMethod,
+          paymentRef: params.paymentRef?.trim() || '',
+          status: initialStatus,
+          createdAt: now,
+          updatedAt: now,
+          expiresAt: now + ONE_DAY_MS,
+        };
 
-    if (targetOrder.status !== 'SCHEDULED' && targetOrder.status !== 'QUEUED') {
+        const updatedSlots = [...current.slots];
+        updatedSlots[slotIndex] = {
+          ...slot,
+          currentCapacity: slot.currentCapacity + 1,
+        };
+
+        const updatedVoucherUsage = { ...current.voucherUsedAmounts };
+        if (params.appliedVoucher && verifiedVoucherDiscount > 0) {
+          const key = `${params.customerId}_${params.appliedVoucher.id}`;
+          updatedVoucherUsage[key] =
+            (updatedVoucherUsage[key] || 0) + verifiedVoucherDiscount;
+        }
+
+        const nextState: CanteenState = {
+          ...current,
+          slots: updatedSlots,
+          orders: [newOrder, ...(current.orders || [])],
+          voucherUsedAmounts: updatedVoucherUsage,
+          lastTokenNumber: uniqueToken,
+        };
+
+        transaction.set(FIRESTORE_STATE_DOC, nextState);
+        transaction.set(doc(db, 'orders', newOrder.id), newOrder);
+        return { newOrder, nextState };
+      });
+
+      setState(createdOrder.nextState);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(createdOrder.nextState));
+      }
+      return { success: true, order: createdOrder.newOrder };
+    } catch (err: any) {
       return {
         success: false,
-        message:
-          'Cancellation Locked: Kitchen staff have already started preparing this order!',
+        error: err?.message || 'Could not confirm order. Please try again.',
       };
     }
+  };
 
-    const updatedOrder: Order = {
-      ...targetOrder,
-      status: 'CANCELLED',
-      updatedAt: Date.now(),
-    };
+  // Stage-Locked Customer Cancellation
+  const cancelOrder = async (orderId: string): Promise<{ success: boolean; message: string }> => {
+    try {
+      await runTransaction(db, async (transaction) => {
+        const snap = await transaction.get(FIRESTORE_STATE_DOC);
+        if (!snap.exists()) throw new Error('Canteen state not found.');
+        const current = snap.data() as CanteenState;
 
-    const updatedOrders = state.orders.map((o) => (o.id === orderId ? updatedOrder : o));
+        const targetOrder = (current.orders || []).find((o) => o.id === orderId);
+        if (!targetOrder) throw new Error('Order not found.');
 
-    // Restore +1 capacity back to the 15-minute pickup slot
-    const updatedSlots = state.slots.map((s) =>
-      s.id === targetOrder.slotId
-        ? { ...s, currentCapacity: Math.max(0, s.currentCapacity - 1) }
-        : s
-    );
+        if (targetOrder.status !== 'SCHEDULED' && targetOrder.status !== 'QUEUED') {
+          throw new Error(
+            'Cancellation Locked: Kitchen staff have already started preparing this order!'
+          );
+        }
 
-    // Refund any Festival Voucher amount used on this order
-    const updatedVoucherUsage = { ...state.voucherUsedAmounts };
-    if (targetOrder.voucherCode && targetOrder.voucherDiscount > 0 && targetOrder.customerId) {
-      const matchedVoucher = state.vouchers.find((v) => v.code === targetOrder.voucherCode);
-      if (matchedVoucher) {
-        const key = `${targetOrder.customerId}_${matchedVoucher.id}`;
-        updatedVoucherUsage[key] = Math.max(
-          0,
-          (updatedVoucherUsage[key] || 0) - targetOrder.voucherDiscount
+        const updatedOrder: Order = {
+          ...targetOrder,
+          status: 'CANCELLED',
+          statusReason: 'Cancelled by customer prior to kitchen preparation.',
+          updatedAt: Date.now(),
+        };
+
+        const updatedOrders = current.orders.map((o) =>
+          o.id === orderId ? updatedOrder : o
         );
-      }
+
+        const updatedSlots = current.slots.map((s) =>
+          s.id === targetOrder.slotId
+            ? { ...s, currentCapacity: Math.max(0, s.currentCapacity - 1) }
+            : s
+        );
+
+        const updatedVoucherUsage = { ...current.voucherUsedAmounts };
+        if (
+          targetOrder.voucherCode &&
+          targetOrder.voucherDiscount > 0 &&
+          targetOrder.customerId
+        ) {
+          const matchedVoucher = current.vouchers.find(
+            (v) => v.code === targetOrder.voucherCode
+          );
+          if (matchedVoucher) {
+            const key = `${targetOrder.customerId}_${matchedVoucher.id}`;
+            updatedVoucherUsage[key] = Math.max(
+              0,
+              (updatedVoucherUsage[key] || 0) - targetOrder.voucherDiscount
+            );
+          }
+        }
+
+        const nextState: CanteenState = {
+          ...current,
+          orders: updatedOrders,
+          slots: updatedSlots,
+          voucherUsedAmounts: updatedVoucherUsage,
+        };
+
+        transaction.set(FIRESTORE_STATE_DOC, nextState);
+        transaction.set(doc(db, 'orders', orderId), updatedOrder);
+      });
+
+      return {
+        success: true,
+        message:
+          'Order cancelled! Your 15-minute slot capacity and any used voucher balance have been restored.',
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        message: err?.message || 'Failed to cancel order.',
+      };
     }
+  };
+
+  // Kitchen Action: Mark Uncollected Order as No-Show -> Issue Strike -> Log into Waste Rescue
+  const markOrderNoShow = async (
+    orderId: string
+  ): Promise<{ success: boolean; message: string; blockedUser?: boolean }> => {
+    try {
+      const outcome = await runTransaction(db, async (transaction) => {
+        const snap = await transaction.get(FIRESTORE_STATE_DOC);
+        if (!snap.exists()) throw new Error('Canteen state not found.');
+        const current = snap.data() as CanteenState;
+
+        const targetOrder = (current.orders || []).find((o) => o.id === orderId);
+        if (!targetOrder) throw new Error('Order not found.');
+
+        const now = Date.now();
+        const updatedOrder: Order = {
+          ...targetOrder,
+          status: 'NO_SHOW',
+          statusReason:
+            'Uncollected at pickup window — logged to Waste Rescue & No-Show Strike issued.',
+          updatedAt: now,
+        };
+
+        const updatedOrders = current.orders.map((o) =>
+          o.id === orderId ? updatedOrder : o
+        );
+
+        // 1. Add prepared food into Waste Management & Redistribution Queue
+        const wasteEntry: WasteItem = {
+          id: `wst-${nanoid(6)}`,
+          sourceOrderId: targetOrder.id,
+          tokenNumber: targetOrder.tokenNumber,
+          customerName: targetOrder.customerName,
+          rollNumber: targetOrder.rollNumber,
+          items: targetOrder.items,
+          totalValue: targetOrder.subtotal,
+          loggedAt: now,
+          status: 'AVAILABLE_RESCUE',
+        };
+
+        // 2. Issue Strike to Customer (1st = Warning Disclaimer, 2nd = Auto-Block + Admin Notification)
+        const uid = targetOrder.customerId || `anon_${targetOrder.rollNumber}`;
+        const prevStrike = current.userStrikes?.[uid];
+        const newCount = (prevStrike?.noShowCount || 0) + 1;
+        const shouldBlock = newCount >= 2;
+
+        const updatedStrikeRecord: UserStrikeRecord = {
+          userId: uid,
+          userName: targetOrder.customerName,
+          rollNumber: targetOrder.rollNumber,
+          userEmail: prevStrike?.userEmail || `${targetOrder.rollNumber.toLowerCase()}@canteen.edu`,
+          noShowCount: newCount,
+          isBlocked: shouldBlock,
+          blockedReason: shouldBlock
+            ? `Auto-blocked after ${newCount} uncollected orders (Latest: #T-${targetOrder.tokenNumber}).`
+            : undefined,
+          blockedAt: shouldBlock ? now : prevStrike?.blockedAt,
+          strikes: [
+            {
+              orderId: targetOrder.id,
+              tokenNumber: targetOrder.tokenNumber,
+              slotLabel: targetOrder.slotLabel,
+              timestamp: now,
+            },
+            ...(prevStrike?.strikes || []),
+          ],
+        };
+
+        const nextNotifications = [...(current.adminNotifications || [])];
+        if (shouldBlock) {
+          nextNotifications.unshift({
+            id: `ntf-${nanoid(6)}`,
+            type: 'USER_BLOCKED',
+            title: `Student Blocked: ${targetOrder.customerName} (${targetOrder.rollNumber})`,
+            message: `Reached 2 uncollected orders (Token #T-${targetOrder.tokenNumber}). Account is locked until resolved offline and unblocked by Admin.`,
+            userId: uid,
+            userName: targetOrder.customerName,
+            rollNumber: targetOrder.rollNumber,
+            createdAt: now,
+            read: false,
+          });
+        } else {
+          nextNotifications.unshift({
+            id: `ntf-${nanoid(6)}`,
+            type: 'STRIKE_WARNING',
+            title: `Strike 1/2 Warning: ${targetOrder.customerName} (${targetOrder.rollNumber})`,
+            message: `Failed to collect Token #T-${targetOrder.tokenNumber}. Warning disclaimer issued; next uncollected order will auto-block.`,
+            userId: uid,
+            userName: targetOrder.customerName,
+            rollNumber: targetOrder.rollNumber,
+            createdAt: now,
+            read: false,
+          });
+        }
+
+        const nextState: CanteenState = {
+          ...current,
+          orders: updatedOrders,
+          wasteItems: [wasteEntry, ...(current.wasteItems || [])],
+          userStrikes: {
+            ...(current.userStrikes || {}),
+            [uid]: updatedStrikeRecord,
+          },
+          adminNotifications: nextNotifications,
+        };
+
+        transaction.set(FIRESTORE_STATE_DOC, nextState);
+        transaction.set(doc(db, 'orders', orderId), updatedOrder);
+
+        return { shouldBlock, newCount, customerName: targetOrder.customerName };
+      });
+
+      // Also sync strike status onto users/{uid} document if it exists
+      const targetOrder = state.orders.find((o) => o.id === orderId);
+      if (targetOrder?.customerId) {
+        setDoc(
+          doc(db, 'users', targetOrder.customerId),
+          {
+            noShowCount: outcome.newCount,
+            isBlocked: outcome.shouldBlock,
+            blockedReason: outcome.shouldBlock
+              ? 'Blocked due to 2 uncollected orders.'
+              : '',
+          },
+          { merge: true }
+        ).catch(() => {});
+      }
+
+      return {
+        success: true,
+        blockedUser: outcome.shouldBlock,
+        message: outcome.shouldBlock
+          ? `Order moved to Waste Rescue. ${outcome.customerName} hit Strike 2/2 and is now BLOCKED (Admin notified).`
+          : `Order moved to Waste Rescue. Strike 1/2 Warning Disclaimer sent to ${outcome.customerName}.`,
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        message: err?.message || 'Failed to mark order as uncollected.',
+      };
+    }
+  };
+
+  // Waste Management Resolution (Reassign to another student, Staff meal, or Log disposal)
+  const resolveWasteItem = (
+    wasteId: string,
+    resolution: WasteResolutionStatus,
+    note?: string
+  ) => {
+    const updatedWaste = (state.wasteItems || []).map((w) =>
+      w.id === wasteId
+        ? {
+            ...w,
+            status: resolution,
+            note: note?.trim() || w.note || '',
+            resolvedAt: Date.now(),
+          }
+        : w
+    );
+    const nextState = { ...state, wasteItems: updatedWaste };
+    setState(nextState);
+    persistToFirestore(nextState);
+  };
+
+  // Admin Action: Unblock Student & Reset Strikes after offline resolution
+  const unblockUserAndResetStrikes = async (
+    userId: string,
+    adminNote?: string
+  ): Promise<boolean> => {
+    const existing = state.userStrikes?.[userId];
+    if (!existing) return false;
+
+    const updatedRecord: UserStrikeRecord = {
+      ...existing,
+      noShowCount: 0,
+      isBlocked: false,
+      blockedReason: '',
+      unblockedNote:
+        adminNote?.trim() || 'Resolved offline with Canteen Administration.',
+    };
 
     const nextState: CanteenState = {
       ...state,
-      orders: updatedOrders,
-      slots: updatedSlots,
-      voucherUsedAmounts: updatedVoucherUsage,
+      userStrikes: {
+        ...(state.userStrikes || {}),
+        [userId]: updatedRecord,
+      },
     };
 
     setState(nextState);
     persistToFirestore(nextState);
-    setDoc(doc(db, 'orders', orderId), updatedOrder).catch(() => {});
 
-    return {
-      success: true,
-      message:
-        'Order cancelled! Your 15-minute slot capacity and any used voucher balance have been restored.',
-    };
+    setDoc(
+      doc(db, 'users', userId),
+      {
+        noShowCount: 0,
+        isBlocked: false,
+        blockedReason: '',
+      },
+      { merge: true }
+    ).catch(() => {});
+
+    return true;
+  };
+
+  const markAdminNotificationRead = (notifId: string) => {
+    const updated = (state.adminNotifications || []).map((n) =>
+      n.id === notifId ? { ...n, read: true } : n
+    );
+    const nextState = { ...state, adminNotifications: updated };
+    setState(nextState);
+    persistToFirestore(nextState);
+  };
+
+  const markAllAdminNotificationsRead = () => {
+    const updated = (state.adminNotifications || []).map((n) => ({ ...n, read: true }));
+    const nextState = { ...state, adminNotifications: updated };
+    setState(nextState);
+    persistToFirestore(nextState);
   };
 
   const updateOrderStatus = (orderId: string, status: OrderStatus) => {
@@ -710,17 +1058,18 @@ export function useCanteenStore() {
     deleteDoc(doc(db, 'vouchers', voucherId)).catch(() => {});
   };
 
-  const resetDemoData = () => {
-    setState(DEFAULT_STATE);
-    persistToFirestore(DEFAULT_STATE);
-  };
-
   return {
     ...state,
     hydrated,
     getRemainingVoucherBalance,
+    getUserStrikeRecord,
     placeOrder,
     cancelOrder,
+    markOrderNoShow,
+    resolveWasteItem,
+    unblockUserAndResetStrikes,
+    markAdminNotificationRead,
+    markAllAdminNotificationsRead,
     updateOrderStatus,
     toggleMenuAvailability,
     updateMenuPrice,
@@ -735,6 +1084,5 @@ export function useCanteenStore() {
     addFestivalVoucher,
     toggleVoucherStatus,
     deleteVoucher,
-    resetDemoData,
   };
 }

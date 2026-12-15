@@ -1,38 +1,66 @@
-export type OrderStatus = 'SCHEDULED' | 'QUEUED' | 'PREPARING' | 'READY' | 'COMPLETED' | 'CANCELLED';
+export type Role = 'CUSTOMER' | 'KITCHEN_ADMIN' | 'SUPER_ADMIN';
 
-export type UserRole = 'CUSTOMER' | 'KITCHEN_ADMIN' | 'SUPER_ADMIN';
+export type OrderStatus =
+  | 'SCHEDULED'
+  | 'QUEUED'
+  | 'PREPARING'
+  | 'READY'
+  | 'COMPLETED'
+  | 'CANCELLED'
+  | 'NO_SHOW'
+  | 'EXPIRED';
 
-export type PaymentMethod = 'ONLINE_UPI' | 'CASH_ON_PICKUP' | 'CAMPUS_CARD' | 'FREE_VOUCHER';
+export type PaymentMethod =
+  | 'CASH_ON_PICKUP'
+  | 'ONLINE_UPI'
+  | 'CAMPUS_CARD'
+  | 'FREE_VOUCHER';
 
-export interface UserAccount {
+export interface StrikeIncident {
+  orderId: string;
+  tokenNumber: number;
+  slotLabel: string;
+  timestamp: number;
+}
+
+export interface UserStrikeRecord {
+  userId: string;
+  userName: string;
+  rollNumber: string;
+  userEmail: string;
+  phone?: string;
+  noShowCount: number;
+  isBlocked: boolean;
+  blockedReason?: string;
+  blockedAt?: number;
+  unblockedNote?: string;
+  strikes: StrikeIncident[];
+}
+
+export interface UserProfile {
   id: string;
   name: string;
   email: string;
-  password: string;
-  role: UserRole;
-  rollNumber?: string;
-  phone?: string;
-  dietaryPreference?: 'Veg' | 'Non-Veg' | 'Jain';
-}
-
-export interface FestivalVoucher {
-  id: string;
-  code: string;
-  title: string;
-  festivalName: string;
-  amount: number;
-  active: boolean;
+  rollNumber: string;
+  phone: string;
+  dietaryPreference?: 'VEG' | 'NON_VEG' | 'ALL';
+  role: Role;
+  createdAt: number;
+  noShowCount?: number;
+  isBlocked?: boolean;
+  blockedReason?: string;
+  blockedAt?: number;
 }
 
 export interface MenuItem {
   id: string;
   name: string;
-  category: 'Snacks' | 'South Indian' | 'Meals' | 'Beverages';
+  category: 'Snacks' | 'Meals' | 'Beverages' | 'South Indian';
   price: number;
   prepTimeMinutes: number;
   available: boolean;
   modifiers: string[];
-  images: string[]; // Max 3 images; images[0] is Cover Image
+  images: string[];
   description: string;
   ingredients: string[];
   calories: number;
@@ -46,9 +74,9 @@ export interface TimeSlot {
   label: string;
   startTime: string;
   endTime: string;
-  isImmediate?: boolean;
   currentCapacity: number;
   maxLimit: number;
+  isImmediate?: boolean;
 }
 
 export interface OrderItem {
@@ -56,7 +84,7 @@ export interface OrderItem {
   name: string;
   price: number;
   quantity: number;
-  customization: string;
+  customization?: string;
 }
 
 export interface Order {
@@ -76,6 +104,50 @@ export interface Order {
   paymentMethod: PaymentMethod;
   paymentRef?: string;
   status: OrderStatus;
+  statusReason?: string;
   createdAt: number;
   updatedAt: number;
+  expiresAt?: number;
+}
+
+export interface FestivalVoucher {
+  id: string;
+  code: string;
+  title: string;
+  festivalName: string;
+  amount: number;
+  active: boolean;
+}
+
+export type WasteResolutionStatus =
+  | 'AVAILABLE_RESCUE'
+  | 'REASSIGNED_STUDENT'
+  | 'STAFF_MEAL'
+  | 'DISCARDED';
+
+export interface WasteItem {
+  id: string;
+  sourceOrderId: string;
+  tokenNumber: number;
+  customerName: string;
+  rollNumber: string;
+  items: OrderItem[];
+  totalValue: number;
+  loggedAt: number;
+  status: WasteResolutionStatus;
+  note?: string;
+  resolvedAt?: number;
+}
+
+export interface AdminNotification {
+  id: string;
+  type: 'USER_BLOCKED' | 'STRIKE_WARNING' | 'ORDER_EXPIRED';
+  title: string;
+  message: string;
+  userId?: string;
+  userName?: string;
+  rollNumber?: string;
+  userEmail?: string;
+  createdAt: number;
+  read: boolean;
 }

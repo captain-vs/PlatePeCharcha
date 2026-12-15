@@ -58,10 +58,17 @@ export default function LandingPage() {
           <div className="grid grid-cols-1 items-center gap-8 lg:grid-cols-12">
             {/* Left 7 Columns: Main Headline & Action Buttons */}
             <div className="lg:col-span-7 space-y-5">
-              <div className="inline-flex items-center gap-2 rounded-full border border-orange-200 bg-orange-50 px-4 py-1.5 text-xs font-extrabold text-orange-700">
-                <Sparkles className="h-3.5 w-3.5 text-orange-600" />
-                <span>Smart College Canteen Pre-Ordering & Live KDS</span>
-              </div>
+            <div className="inline-flex flex-wrap items-center gap-2.5 rounded-2xl sm:rounded-full border border-orange-200 bg-white p-1.5 pr-4 text-xs font-extrabold shadow-2xs">
+  <span className="rounded-xl sm:rounded-full bg-orange-600 px-4 py-1.5 text-base sm:text-[22px] leading-none font-black tracking-wide text-white">
+    PlatePeCharcha
+  </span>
+  <span className="text-orange-700">
+    Smart College Canteen Pre-Ordering & Live KDS
+  </span>
+</div>
+
+
+              
 
               <h1 className="text-4xl font-black tracking-tight text-slate-900 sm:text-5xl lg:text-[3.4rem] lg:leading-[1.08]">
                 Skip the Canteen Rush.{' '}
@@ -85,7 +92,7 @@ export default function LandingPage() {
                 </Link>
 
                 <a
-                  href="https://microsoft.com"
+                  href="https://apps.microsoft.com/detail/9N1XF5SK31KR?hl=en-in&gl=IN&ocid=pdpshare"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-2.5 rounded-2xl border border-slate-200 bg-white px-5 py-3.5 text-sm font-extrabold text-slate-800 shadow-xs hover:border-orange-500 hover:text-orange-600 transition-all"
