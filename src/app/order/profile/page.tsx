@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import {useEffect, useState} from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -44,6 +44,8 @@ export default function CustomerProfilePage() {
   const [activeTab, setActiveTab] = useState<
     'PROFILE' | 'VOUCHERS' | 'ORDERS' | 'SECURITY' | 'DELETE'
   >('PROFILE');
+
+
 
   // Profile Edit State
   const [name, setName] = useState<string>(user?.name || '');
@@ -441,16 +443,19 @@ export default function CustomerProfilePage() {
                             {formatToken(ord.tokenNumber)}
                           </span>
                           <span
-                            className={cn(
-                              'rounded-full px-2.5 py-0.5 text-[11px] font-extrabold',
-                              ord.status === 'COMPLETED' || ord.status === 'READY'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : ord.status === 'NO_SHOW' ||
-                                  ord.status === 'EXPIRED' ||
-                                  ord.status === 'CANCELLED'
-                                ? 'bg-red-100 text-red-700'
-                                : 'bg-amber-100 text-amber-900'
-                            )}
+                              className={cn(
+                                  'rounded-full px-2.5 py-0.5 text-[11px] font-extrabold',
+                                  ord.status === 'COMPLETED' || ord.status === 'READY'
+                                      ? 'bg-emerald-600 text-white'
+                                      : ord.status === 'PREPARING'
+                                          ? 'bg-orange-500 text-white'
+                                          : ord.status === 'NO_SHOW' ||
+                                          ord.status === 'EXPIRED' ||
+                                          ord.status === 'CANCELLED'
+                                              ? 'bg-red-100 text-red-700'
+                                              : 'bg-slate-900 text-white'
+                              )}
+
                           >
                             {ord.status.replace('_', ' ')}
                           </span>

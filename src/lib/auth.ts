@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   onAuthStateChanged,
   signInWithEmailAndPassword,
@@ -52,6 +52,8 @@ export interface RegisterParams {
 export function useAuth() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [hydrated, setHydrated] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const logoutLockRef = useRef(false);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -113,8 +115,8 @@ export function useAuth() {
   }, []);
 
   const login = async (
-    email: string,
-    password: string
+      email: string,
+      password: string
   ): Promise<{ success: boolean; error?: string; user?: UserProfile }> => {
     try {
       const cleanEmail = String(email ?? '').trim().toLowerCase();
@@ -154,34 +156,33 @@ export function useAuth() {
       return {
         success: false,
         error:
-          err?.code === 'auth/invalid-credential' || err?.code === 'auth/wrong-password'
-            ? 'Invalid email or password. Please check your credentials or use Forgot Password.'
-            : err?.message || 'Login failed.',
+            err?.code === 'auth/invalid-credential' || err?.code === 'auth/wrong-password'
+                ? 'Invalid email or password. Please check your credentials or use Forgot Password.'
+                : err?.message || 'Login failed.',
       };
     }
   };
 
-  // Supports both object ({ name, email, password, rollNumber, phone }) and positional arguments
   const register = async (
-    paramsOrName: RegisterParams | string,
-    emailArg?: string,
-    passwordArg?: string,
-    rollNumberArg?: string,
-    phoneArg?: string,
-    dietaryArg?: 'VEG' | 'NON_VEG' | 'ALL'
+      paramsOrName: RegisterParams | string,
+      emailArg?: string,
+      passwordArg?: string,
+      rollNumberArg?: string,
+      phoneArg?: string,
+      dietaryArg?: 'VEG' | 'NON_VEG' | 'ALL'
   ): Promise<{ success: boolean; error?: string; user?: UserProfile }> => {
     try {
       const normalized: RegisterParams =
-        typeof paramsOrName === 'object' && paramsOrName !== null
-          ? paramsOrName
-          : {
-              name: String(paramsOrName ?? ''),
-              email: String(emailArg ?? ''),
-              password: String(passwordArg ?? ''),
-              rollNumber: String(rollNumberArg ?? ''),
-              phone: String(phoneArg ?? ''),
-              dietaryPreference: dietaryArg || 'ALL',
-            };
+          typeof paramsOrName === 'object' && paramsOrName !== null
+              ? paramsOrName
+              : {
+                name: String(paramsOrName ?? ''),
+                email: String(emailArg ?? ''),
+                password: String(passwordArg ?? ''),
+                rollNumber: String(rollNumberArg ?? ''),
+                phone: String(phoneArg ?? ''),
+                dietaryPreference: dietaryArg || 'ALL',
+              };
 
       const cleanName = String(normalized.name ?? '').trim();
       const cleanEmail = String(normalized.email ?? '').trim().toLowerCase();
@@ -224,17 +225,17 @@ export function useAuth() {
       return {
         success: false,
         error:
-          err?.code === 'auth/email-already-in-use'
-            ? 'An account with this email already exists. Please log in instead.'
-            : err?.code === 'auth/weak-password'
-            ? 'Password should be at least 6 characters.'
-            : err?.message || 'Registration failed.',
+            err?.code === 'auth/email-already-in-use'
+                ? 'An account with this email already exists. Please log in instead.'
+                : err?.code === 'auth/weak-password'
+                    ? 'Password should be at least 6 characters.'
+                    : err?.message || 'Registration failed.',
       };
     }
   };
 
   const resetPassword = async (
-    email: string
+      email: string
   ): Promise<{ success: boolean; error?: string }> => {
     const cleanEmail = String(email ?? '').trim().toLowerCase();
     if (!cleanEmail) {
@@ -245,7 +246,7 @@ export function useAuth() {
       return {
         success: false,
         error:
-          'Staff demo credentials are managed by Canteen Administration. Please use your student account email.',
+            'Staff demo credentials are managed by Canteen Administration. Please use your student account email.',
       };
     }
 
@@ -256,23 +257,47 @@ export function useAuth() {
       return {
         success: false,
         error:
-          err?.code === 'auth/user-not-found'
-            ? 'No account found with this email address.'
-            : err?.code === 'auth/invalid-email'
-            ? 'Please enter a valid email address.'
-            : err?.code === 'auth/too-many-requests'
-            ? 'Too many reset attempts. Please wait a few minutes and try again.'
-            : err?.message || 'Could not send password reset email.',
+            err?.code === 'auth/user-not-found'
+                ? 'No account found with this email address.'
+                : err?.code === 'auth/invalid-email'
+                    ? 'Please enter a valid email address.'
+                    : err?.code === 'auth/too-many-requests'
+                        ? 'Too many reset attempts. Please wait a few minutes and try again.'
+                        : err?.message || 'Could not send password reset email.',
       };
     }
   };
 
-  const logout = async () => {
-    await signOut(auth);
-    if (typeof window !== 'undefined') {
-      sessionStorage.removeItem(SESSION_CACHE_KEY);
+  // Immediate lock + timeout-bounded signOut + hard redirect to tear down active Firestore listeners
+  const logout = async (redirectTo: string = '/') => {
+    if (logoutLockRef.current) return;
+    logoutLockRef.current = true;
+    setLoggingOut(true);
+
+    try {
+      await Promise.race([
+        signOut(auth),
+        new Promise((resolve) => setTimeout(resolve, 2000)),
+      ]);
+    } catch (err) {
+      console.warn('Logout warning:', err);
+    } finally {
+      if (typeof window !== 'undefined') {
+        sessionStorage.removeItem(SESSION_CACHE_KEY);
+        // Clear any temporary cached order pass on logout
+        Object.keys(sessionStorage).forEach((key) => {
+          if (key.startsWith('ppc_order_')) {
+            sessionStorage.removeItem(key);
+          }
+        });
+        setUser(null);
+        window.location.replace(redirectTo);
+      } else {
+        setUser(null);
+        setLoggingOut(false);
+        logoutLockRef.current = false;
+      }
     }
-    setUser(null);
   };
 
   const updateProfile = async (updates: Partial<UserProfile>): Promise<boolean> => {
@@ -297,7 +322,7 @@ export function useAuth() {
   };
 
   const changePassword = async (
-    newPassword: string
+      newPassword: string
   ): Promise<{ success: boolean; error?: string }> => {
     const fbUser = auth.currentUser;
     if (!fbUser) return { success: false, error: 'Not authenticated.' };
@@ -308,9 +333,9 @@ export function useAuth() {
       return {
         success: false,
         error:
-          err?.code === 'auth/requires-recent-login'
-            ? 'For security, please log out and log back in before changing your password.'
-            : err?.message || 'Failed to update password.',
+            err?.code === 'auth/requires-recent-login'
+                ? 'For security, please log out and log back in before changing your password.'
+                : err?.message || 'Failed to update password.',
       };
     }
   };
@@ -323,14 +348,14 @@ export function useAuth() {
       const uid = fbUser.uid;
 
       const ticketsSnap = await getDocs(
-        query(collection(db, 'support_tickets'), where('userId', '==', uid))
+          query(collection(db, 'support_tickets'), where('userId', '==', uid))
       );
       for (const d of ticketsSnap.docs) {
         await deleteDoc(d.ref);
       }
 
       const ordersSnap = await getDocs(
-        query(collection(db, 'orders'), where('customerId', '==', uid))
+          query(collection(db, 'orders'), where('customerId', '==', uid))
       );
       for (const d of ordersSnap.docs) {
         await deleteDoc(d.ref);
@@ -342,7 +367,7 @@ export function useAuth() {
         if (snap.exists()) {
           const data = snap.data();
           const filteredOrders = (data.orders || []).filter(
-            (o: any) => o.customerId !== uid
+              (o: any) => o.customerId !== uid
           );
           tx.update(stateRef, { orders: filteredOrders });
         }
@@ -365,6 +390,7 @@ export function useAuth() {
   return {
     user,
     hydrated,
+    loggingOut,
     login,
     register,
     signup: register,

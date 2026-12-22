@@ -1,20 +1,20 @@
 export type Role = 'CUSTOMER' | 'KITCHEN_ADMIN' | 'SUPER_ADMIN';
 
 export type OrderStatus =
-  | 'SCHEDULED'
-  | 'QUEUED'
-  | 'PREPARING'
-  | 'READY'
-  | 'COMPLETED'
-  | 'CANCELLED'
-  | 'NO_SHOW'
-  | 'EXPIRED';
+    | 'SCHEDULED'
+    | 'QUEUED'
+    | 'PREPARING'
+    | 'READY'
+    | 'COMPLETED'
+    | 'CANCELLED'
+    | 'NO_SHOW'
+    | 'EXPIRED';
 
 export type PaymentMethod =
-  | 'CASH_ON_PICKUP'
-  | 'ONLINE_UPI'
-  | 'CAMPUS_CARD'
-  | 'FREE_VOUCHER';
+    | 'CASH_ON_PICKUP'
+    | 'ONLINE_UPI'
+    | 'CAMPUS_CARD'
+    | 'FREE_VOUCHER';
 
 export interface StrikeIncident {
   orderId: string;
@@ -57,6 +57,7 @@ export interface MenuItem {
   name: string;
   category: 'Snacks' | 'Meals' | 'Beverages' | 'South Indian';
   price: number;
+  stockCount?: number; // Numeric daily plate quantity; 0 automatically marks item Sold Out
   prepTimeMinutes: number;
   available: boolean;
   modifiers: string[];
@@ -89,6 +90,7 @@ export interface OrderItem {
 
 export interface Order {
   id: string;
+  requestId?: string; // Idempotency key to prevent duplicate submissions
   tokenNumber: number;
   customerId?: string;
   customerName: string;
@@ -120,10 +122,10 @@ export interface FestivalVoucher {
 }
 
 export type WasteResolutionStatus =
-  | 'AVAILABLE_RESCUE'
-  | 'REASSIGNED_STUDENT'
-  | 'STAFF_MEAL'
-  | 'DISCARDED';
+    | 'AVAILABLE_RESCUE'
+    | 'REASSIGNED_STUDENT'
+    | 'STAFF_MEAL'
+    | 'DISCARDED';
 
 export interface WasteItem {
   id: string;
